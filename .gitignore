@@ -12,6 +12,7 @@
 *.bak
 .ipynb_checkpoints/
 /animation/
+animations_2D_nc2/
 /animate/*
 /docs/main.pdf
 /network
