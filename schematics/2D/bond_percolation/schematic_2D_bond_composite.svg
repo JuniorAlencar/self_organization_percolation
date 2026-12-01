@@ -24,9 +24,9 @@
      inkscape:pagecheckerboard="0"
      inkscape:deskcolor="#d1d1d1"
      showgrid="false"
-     inkscape:zoom="0.49318182"
-     inkscape:cx="1118.2488"
-     inkscape:cy="850.59908"
+     inkscape:zoom="0.34873221"
+     inkscape:cx="448.76841"
+     inkscape:cy="678.1708"
      inkscape:window-width="1854"
      inkscape:window-height="1011"
      inkscape:window-x="66"
@@ -52,6 +52,13 @@
          id="arrow2L" />
     </marker>
   </defs>
+  <rect
+     style="fill:#ffffff;stroke-width:2.08548;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;paint-order:markers fill stroke"
+     id="rect1411"
+     width="627.96613"
+     height="450.89557"
+     x="0.079773426"
+     y="-3.625176" />
   <g
      id="panel-a"
      transform="translate(39.481524,-3.6558335)">
