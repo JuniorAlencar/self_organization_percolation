@@ -1211,3 +1211,205 @@ def fss_adjustment(L, p, p_err, L_min_cutoff=1024, fix_nu=True, nu_fixed=4.0 / 3
 def fss_adjustment_free_nu(L, p, p_err, L_min_cutoff=1024):
     r"""Atalho para fss_adjustment com fix_nu=False."""
     return fss_adjustment(L, p, p_err, L_min_cutoff=L_min_cutoff, fix_nu=False)
+
+
+def filter_complete_orders(df_series, min_survival_frac=1.0):
+    r"""
+    Filtra df_series mantendo apenas os conjuntos de parâmetros em que todas as
+    ordens esperadas (0 .. nc - 1) estão presentes com fração de sobrevivência
+    N_samples_perc >= min_survival_frac * N_samples (padrão 1.0, isto é, 100%).
+    """
+    if df_series.empty:
+        return df_series.copy()
+
+    key_cols = [
+        col for col in (
+            "type_perc",
+            "dim",
+            "L",
+            "f_T",
+            "c",
+            "nc",
+            "rho",
+            "p0",
+            "P0",
+            "control_rule",
+            "initial_layout",
+            "TMAX",
+            "stat_window",
+        )
+        if col in df_series.columns
+    ]
+    valid = (
+        (df_series["N_samples"] > 0)
+        & (df_series["N_samples_perc"] >= float(min_survival_frac) * df_series["N_samples"])
+        & (df_series["order"] >= 0)
+        & (df_series["order"] < df_series["nc"])
+    )
+    df_valid = df_series.loc[valid].copy()
+    if df_valid.empty or not key_cols:
+        return df_valid
+
+    n_orders = df_valid.groupby(key_cols, dropna=False)["order"].transform("nunique")
+    return df_valid.loc[n_orders == df_valid["nc"]].reset_index(drop=True)
+
+
+def _as_list(val):
+    if val is None:
+        return None
+    if isinstance(val, (list, tuple, set, np.ndarray, pd.Index, pd.Series)):
+        return list(val)
+    return [val]
+
+
+def build_p_inf_dataframe(
+    df_series: pd.DataFrame,
+    L_lst,
+    ft_lst,
+    L_cutoff: int = 2048,
+    type_perc=("node", "bond"),
+    nc=2,
+    order=0,
+    p0=0.8,
+    P0=0.2,
+    c=0.05,
+    dim=2,
+    initial_layout="alternating",
+    control_rule="linear",
+    rho=None,
+    exclude_tmax_zero: bool = True,
+    require_all_L: bool = True,
+    exponent: float = 3.2,
+    require_all_orders: bool = True,
+    min_survival_frac: float = 1.0,
+    p_max: float | None = 0.85,
+    fix_nu: bool = True,
+    nu_fixed: float = 4.0 / 3.0,
+    return_missing: bool = False,
+):
+    """
+    Filtra df_series pelos parâmetros informados (incluindo p_mean < p_max),
+    realiza o ajuste FSS (p*(L) = p_inf + B * L^(-1/nu)) para L >= L_cutoff e
+    retorna um DataFrame organizado por type_perc, nc, order, etc., contendo
+    x_c = f_T**3.2 e p_inf.
+    """
+    L_target = np.asarray(list(L_lst), dtype=float)
+    ft_target = np.asarray(list(ft_lst), dtype=float)
+
+    df = filter_complete_orders(df_series, min_survival_frac=min_survival_frac) if require_all_orders else df_series.copy()
+    if exclude_tmax_zero and "TMAX" in df.columns:
+        df = df[df["TMAX"] != 0]
+
+    df = df[df["L"].isin(L_target)]
+    if p_max is not None and "p_mean" in df.columns:
+        df = df[df["p_mean"] < float(p_max)]
+
+    filter_specs = [
+        ("type_perc", type_perc, False),
+        ("nc", nc, False),
+        ("order", order, False),
+        ("dim", dim, False),
+        ("c", c, True),
+        ("p0", p0, True),
+        ("P0", P0, True),
+        ("rho", rho, True),
+        ("initial_layout", initial_layout, False),
+        ("control_rule", control_rule, False),
+    ]
+
+    for col, raw_val, is_float in filter_specs:
+        vals = _as_list(raw_val)
+        if vals is None or col not in df.columns:
+            continue
+        if is_float:
+            mask = np.zeros(len(df), dtype=bool)
+            col_vals = df[col].to_numpy(dtype=float)
+            for v in vals:
+                mask |= np.isclose(col_vals, float(v), atol=1e-9, rtol=1e-6)
+            df = df[mask]
+        else:
+            df = df[df[col].isin(vals)]
+
+    group_cols = [
+        col for col in [
+            "type_perc", "nc", "order", "dim", "c", "p0", "P0",
+            "rho", "initial_layout", "control_rule"
+        ]
+        if col in df.columns
+    ]
+
+    rows = []
+    missing_rows = []
+
+    if df.empty:
+        df_out = pd.DataFrame(columns=group_cols + [
+            "L_cutoff", "f_T", "x_c", "p_inf", "p_inf_err",
+            "B", "B_err", "nu", "chi2_red", "r2", "n_L_fit"
+        ])
+        return (df_out, pd.DataFrame(missing_rows)) if return_missing else df_out
+
+    for group_vals, df_group in df.groupby(group_cols, sort=True, dropna=False):
+        if not isinstance(group_vals, tuple):
+            group_vals = (group_vals,)
+        group_meta = dict(zip(group_cols, group_vals))
+
+        for ft in ft_target:
+            df_sub = (
+                df_group[np.isclose(df_group["f_T"].to_numpy(dtype=float), float(ft), atol=1e-4)]
+                .sort_values("L")
+                .reset_index(drop=True)
+            )
+            present_L = set(df_sub["L"].unique())
+            missing_L = set(L_target) - present_L
+
+            if require_all_L and len(missing_L) > 0:
+                for l_miss in sorted(missing_L):
+                    missing_rows.append({**group_meta, "f_T": float(ft), "L": int(l_miss)})
+                continue
+
+            L_vals = df_sub["L"].to_numpy(dtype=float)
+            p_vals = df_sub["p_mean"].to_numpy(dtype=float)
+            err_vals = df_sub["p_err"].to_numpy(dtype=float)
+
+            valid_mask = np.isfinite(L_vals) & np.isfinite(p_vals) & (L_vals >= float(L_cutoff))
+            if np.sum(valid_mask) < 2:
+                continue
+
+            try:
+                res = fss_adjustment(
+                    L_vals,
+                    p_vals,
+                    err_vals,
+                    L_min_cutoff=L_cutoff,
+                    fix_nu=fix_nu,
+                    nu_fixed=nu_fixed,
+                )
+            except Exception:
+                continue
+
+            if p_max is not None and not (np.isfinite(res["A"]) and float(res["A"]) < float(p_max)):
+                continue
+
+            rows.append({
+                **group_meta,
+                "L_cutoff": int(L_cutoff),
+                "f_T": float(ft),
+                "x_c": float(ft) ** exponent,
+                "p_inf": float(res["A"]),
+                "p_inf_err": float(res["A_err"]),
+                "B": float(res["B"]),
+                "B_err": float(res["B_err"]),
+                "nu": float(res["nu"]),
+                "chi2_red": float(res["chi2_red"]),
+                "r2": float(res["r2"]),
+                "n_L_fit": int(np.sum(valid_mask)),
+            })
+
+    df_out = pd.DataFrame(rows)
+    if not df_out.empty:
+        sort_cols = group_cols + ["f_T"]
+        df_out = df_out.sort_values(sort_cols).reset_index(drop=True)
+
+    if return_missing:
+        return df_out, pd.DataFrame(missing_rows)
+    return df_out

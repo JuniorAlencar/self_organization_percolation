@@ -81,7 +81,7 @@ def shell_data(
         P0 = min(1.0, 1.2 * f_T)
 
     if dim not in (2, 3):
-        return "please, enter with dim = 2 or 3"
+        raise ValueError("dim must be 2 or 3")
 
     if isinstance(num_runs, (list, tuple, np.ndarray)):
         if len(num_runs) != 1:
