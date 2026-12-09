@@ -1,6 +1,7 @@
 #include "network.hpp"
 #include "write_save.hpp"
 #include "height_stop_config.hpp"
+#include "fast_growth_3d.hpp"
 
 #include <functional>
 #include <limits>
@@ -486,6 +487,28 @@ struct NeighborBond {
 
 inline int collect_neighbors(const GridRegular& grid, const std::int64_t idx, std::int64_t out[6])
 {
+    if (grid.dim == 3 && grid.grow_axis == 2) {
+        const std::uint64_t uidx = static_cast<std::uint64_t>(idx);
+        const std::uint64_t ustride = static_cast<std::uint64_t>(grid.stride_z);
+        const std::uint64_t uz = uidx / ustride;
+        const std::uint64_t rem = uidx - uz * ustride;
+        const std::uint64_t uSX = static_cast<std::uint64_t>(grid.SX);
+        const std::uint64_t uy = rem / uSX;
+        const std::uint64_t ux = rem - uy * uSX;
+
+        int n = 0;
+        out[n++] = (ux == 0u) ? (idx + (grid.SX - 1)) : (idx - 1);
+        out[n++] = (ux + 1u == uSX) ? (idx - (grid.SX - 1)) : (idx + 1);
+
+        const std::int64_t y_wrap = static_cast<std::int64_t>(grid.SX) * (grid.SY - 1);
+        out[n++] = (uy == 0u) ? (idx + y_wrap) : (idx - grid.SX);
+        out[n++] = (uy + 1u == static_cast<std::uint64_t>(grid.SY)) ? (idx - y_wrap) : (idx + grid.SX);
+
+        if (uz > 0u) out[n++] = idx - grid.stride_z;
+        if (static_cast<int>(uz) < grid.SZ - 1) out[n++] = idx + grid.stride_z;
+        return n;
+    }
+
     int n = 0;
 
     const std::int64_t xm = grid.neighbor_xm(idx);
@@ -512,6 +535,40 @@ inline int collect_neighbors(const GridRegular& grid, const std::int64_t idx, st
 
 inline int collect_neighbor_bonds(const GridRegular& grid, const std::int64_t idx, NeighborBond out[6])
 {
+    if (grid.dim == 3 && grid.grow_axis == 2) {
+        const std::uint64_t uidx = static_cast<std::uint64_t>(idx);
+        const std::uint64_t ustride = static_cast<std::uint64_t>(grid.stride_z);
+        const std::uint64_t uz = uidx / ustride;
+        const std::uint64_t rem = uidx - uz * ustride;
+        const std::uint64_t uSX = static_cast<std::uint64_t>(grid.SX);
+        const std::uint64_t uy = rem / uSX;
+        const std::uint64_t ux = rem - uy * uSX;
+
+        const std::uint64_t y_offset = static_cast<std::uint64_t>(grid.total_size);
+        const std::uint64_t z_offset = 2ull * y_offset;
+        const std::int64_t y_wrap = static_cast<std::int64_t>(grid.SX) * (grid.SY - 1);
+
+        int n = 0;
+        const std::int64_t xm = (ux == 0u) ? (idx + (grid.SX - 1)) : (idx - 1);
+        const std::int64_t xp = (ux + 1u == uSX) ? (idx - (grid.SX - 1)) : (idx + 1);
+        out[n++] = NeighborBond{xm, static_cast<std::uint64_t>(xm)};
+        out[n++] = NeighborBond{xp, uidx};
+
+        const std::int64_t ym = (uy == 0u) ? (idx + y_wrap) : (idx - grid.SX);
+        const std::int64_t yp = (uy + 1u == static_cast<std::uint64_t>(grid.SY)) ? (idx - y_wrap) : (idx + grid.SX);
+        out[n++] = NeighborBond{ym, y_offset + static_cast<std::uint64_t>(ym)};
+        out[n++] = NeighborBond{yp, y_offset + uidx};
+
+        if (uz > 0u) {
+            const std::int64_t zm = idx - grid.stride_z;
+            out[n++] = NeighborBond{zm, z_offset + static_cast<std::uint64_t>(zm)};
+        }
+        if (static_cast<int>(uz) < grid.SZ - 1) {
+            out[n++] = NeighborBond{idx + grid.stride_z, z_offset + uidx};
+        }
+        return n;
+    }
+
     int n = 0;
 
     const std::int64_t xm = grid.neighbor_xm(idx);
@@ -580,6 +637,38 @@ struct DynamicTestedBondBitmap {
 
 inline int collect_neighbor_bonds_dynamic(const GridRegular& grid, const std::int64_t idx, NeighborBond out[6])
 {
+    if (grid.dim == 3 && grid.grow_axis == 2) {
+        const std::uint64_t uidx = static_cast<std::uint64_t>(idx);
+        const std::uint64_t ustride = static_cast<std::uint64_t>(grid.stride_z);
+        const std::uint64_t uz = uidx / ustride;
+        const std::uint64_t rem = uidx - uz * ustride;
+        const std::uint64_t uSX = static_cast<std::uint64_t>(grid.SX);
+        const std::uint64_t uy = rem / uSX;
+        const std::uint64_t ux = rem - uy * uSX;
+
+        const std::int64_t y_wrap = static_cast<std::int64_t>(grid.SX) * (grid.SY - 1);
+
+        int n = 0;
+        const std::int64_t xm = (ux == 0u) ? (idx + (grid.SX - 1)) : (idx - 1);
+        const std::int64_t xp = (ux + 1u == uSX) ? (idx - (grid.SX - 1)) : (idx + 1);
+        out[n++] = NeighborBond{xm, dynamic_bond_key(0, xm)};
+        out[n++] = NeighborBond{xp, dynamic_bond_key(0, idx)};
+
+        const std::int64_t ym = (uy == 0u) ? (idx + y_wrap) : (idx - grid.SX);
+        const std::int64_t yp = (uy + 1u == static_cast<std::uint64_t>(grid.SY)) ? (idx - y_wrap) : (idx + grid.SX);
+        out[n++] = NeighborBond{ym, dynamic_bond_key(1, ym)};
+        out[n++] = NeighborBond{yp, dynamic_bond_key(1, idx)};
+
+        if (uz > 0u) {
+            const std::int64_t zm = idx - grid.stride_z;
+            out[n++] = NeighborBond{zm, dynamic_bond_key(2, zm)};
+        }
+        if (static_cast<int>(uz) < grid.SZ - 1) {
+            out[n++] = NeighborBond{idx + grid.stride_z, dynamic_bond_key(2, idx)};
+        }
+        return n;
+    }
+
     int n = 0;
 
     const std::int64_t xm = grid.neighbor_xm(idx);
@@ -990,17 +1079,17 @@ struct FastSlotMap {
 
 struct SparseFrontCandidates {
     // A site on the regular lattice has at most one candidate per incident
-    // bond: four in 2D and six in 3D.  Keeping room for sixteen candidates
-    // used considerably more memory at the growth front without admitting a
-    // state the model can produce.
+    // bond: four in 2D and six in 3D. Most touched targets (~95%+) only ever
+    // receive 1 candidate in a step, so store the 1st candidate inline and
+    // allocate overflow slots lazily only when count >= 2.
     static constexpr int max_candidates_per_target = 6;
 
     std::vector<std::int64_t> touched_targets;
     std::vector<int> slot_of_target;
     FastSlotMap sparse_slot_of_target;
-    std::vector<std::array<std::uint64_t, max_candidates_per_target>> activators;
-    std::vector<std::array<std::uint8_t, max_candidates_per_target>> colors;
-    std::vector<std::array<std::uint64_t, max_candidates_per_target>> edge_bits;
+    std::vector<FrontCandidate> first_cand;
+    std::vector<int> overflow_idx;
+    std::vector<std::array<FrontCandidate, max_candidates_per_target - 1>> extra_cands;
     std::vector<unsigned char> counts;
     bool sparse_lookup = false;
 
@@ -1021,9 +1110,9 @@ struct SparseFrontCandidates {
 
     void reserve_frontier(const std::size_t expected_targets) {
         touched_targets.reserve(expected_targets);
-        activators.reserve(expected_targets);
-        colors.reserve(expected_targets);
-        edge_bits.reserve(expected_targets);
+        first_cand.reserve(expected_targets);
+        overflow_idx.reserve(expected_targets);
+        extra_cands.reserve(std::max<std::size_t>(64u, expected_targets / 12u));
         counts.reserve(expected_targets);
         if (sparse_lookup) {
             sparse_slot_of_target.ensure_capacity(expected_targets);
@@ -1039,9 +1128,9 @@ struct SparseFrontCandidates {
             }
         }
         touched_targets.clear();
-        activators.clear();
-        colors.clear();
-        edge_bits.clear();
+        first_cand.clear();
+        overflow_idx.clear();
+        extra_cands.clear();
         counts.clear();
     }
 
@@ -1061,27 +1150,31 @@ struct SparseFrontCandidates {
                 slot_of_target[static_cast<std::size_t>(target)] = slot;
             }
             touched_targets.push_back(target);
-            activators.emplace_back();
-            colors.emplace_back();
-            edge_bits.emplace_back();
-            counts.push_back(0);
+            first_cand.push_back(candidate);
+            overflow_idx.push_back(-1);
+            counts.push_back(1);
+            return;
         }
 
         unsigned char& count = counts[static_cast<std::size_t>(slot)];
         if (count < max_candidates_per_target) {
-            activators[static_cast<std::size_t>(slot)][count] = candidate.activator;
-            colors[static_cast<std::size_t>(slot)][count] = candidate.color_idx;
-            edge_bits[static_cast<std::size_t>(slot)][count] = candidate.edge_bit;
+            int ov = overflow_idx[static_cast<std::size_t>(slot)];
+            if (ov < 0) {
+                ov = static_cast<int>(extra_cands.size());
+                overflow_idx[static_cast<std::size_t>(slot)] = ov;
+                extra_cands.emplace_back();
+            }
+            extra_cands[static_cast<std::size_t>(ov)][static_cast<std::size_t>(count - 1)] = candidate;
             ++count;
         }
     }
 
-    FrontCandidate candidate(const std::size_t slot, const int idx) const {
-        return FrontCandidate{
-            static_cast<std::int64_t>(activators[slot][static_cast<std::size_t>(idx)]),
-            static_cast<int>(colors[slot][static_cast<std::size_t>(idx)]),
-            edge_bits[slot][static_cast<std::size_t>(idx)]
-        };
+    inline FrontCandidate candidate(const std::size_t slot, const int idx) const {
+        if (idx == 0) {
+            return first_cand[slot];
+        }
+        const int ov = overflow_idx[slot];
+        return extra_cands[static_cast<std::size_t>(ov)][static_cast<std::size_t>(idx - 1)];
     }
 };
 
@@ -1594,50 +1687,53 @@ double compute_upper_surface_fraction(
         grid.total_size,
         static_cast<std::int64_t>(site_state.size()));
 
-    std::vector<char> exterior_air(static_cast<std::size_t>(grid.total_size), 0);
-    std::deque<std::int64_t> queue;
+    const std::int64_t layer_stride = (grid.dim == 2)
+        ? static_cast<std::int64_t>(grid.SX)
+        : grid.stride_z;
+    const std::int64_t slab_begin = std::min(n_sites, static_cast<std::int64_t>(bottom) * layer_stride);
+    const std::int64_t slab_end = std::min(n_sites, static_cast<std::int64_t>(top + 1) * layer_stride);
+    if (slab_end <= slab_begin) return 0.0;
 
-    for (std::int64_t idx = 0; idx < n_sites; ++idx) {
-        if (grid.grow_coord(idx) != top) continue;
+    std::vector<char> exterior_air(static_cast<std::size_t>(slab_end - slab_begin), 0);
+    std::vector<std::int64_t> queue;
+    queue.reserve(static_cast<std::size_t>(layer_stride));
+
+    const std::int64_t top_begin = std::min(n_sites, static_cast<std::int64_t>(top) * layer_stride);
+    for (std::int64_t idx = top_begin; idx < slab_end; ++idx) {
         if (static_cast<int>(site_state[static_cast<std::size_t>(idx)]) > 0) {
             continue;
         }
-        exterior_air[static_cast<std::size_t>(idx)] = 1;
+        exterior_air[static_cast<std::size_t>(idx - slab_begin)] = 1;
         queue.push_back(idx);
     }
 
     std::int64_t neigh[6];
-    while (!queue.empty()) {
-        const std::int64_t u = queue.front();
-        queue.pop_front();
+    for (std::size_t head = 0; head < queue.size(); ++head) {
+        const std::int64_t u = queue[head];
 
         const int nneigh = collect_neighbors(grid, u, neigh);
         for (int ni = 0; ni < nneigh; ++ni) {
             const std::int64_t v = neigh[ni];
-            if (v < 0 || v >= n_sites) continue;
-            const int hv = grid.grow_coord(v);
-            if (hv > top || hv < bottom) continue;
-            if (exterior_air[static_cast<std::size_t>(v)]) continue;
+            if (v < slab_begin || v >= slab_end) continue;
+            if (exterior_air[static_cast<std::size_t>(v - slab_begin)]) continue;
             if (static_cast<int>(site_state[static_cast<std::size_t>(v)]) > 0) {
                 continue;
             }
-            exterior_air[static_cast<std::size_t>(v)] = 1;
+            exterior_air[static_cast<std::size_t>(v - slab_begin)] = 1;
             queue.push_back(v);
         }
     }
 
     std::uint32_t count = 0u;
-    for (std::int64_t idx = 0; idx < n_sites; ++idx) {
-        const int h = grid.grow_coord(idx);
-        if (h < bottom || h > top) continue;
+    for (std::int64_t idx = slab_begin; idx < slab_end; ++idx) {
         if (static_cast<int>(site_state[static_cast<std::size_t>(idx)]) == active_val) {
-            bool exposed_to_upper_air = (h == top);
+            bool exposed_to_upper_air = (idx >= top_begin);
             const int nneigh = collect_neighbors(grid, idx, neigh);
             for (int ni = 0; ni < nneigh && !exposed_to_upper_air; ++ni) {
                 const std::int64_t v = neigh[ni];
                 if (v < 0 || v >= n_sites) continue;
-                if (grid.grow_coord(v) > top ||
-                    exterior_air[static_cast<std::size_t>(v)]) {
+                if (v >= slab_end ||
+                    (v >= slab_begin && exterior_air[static_cast<std::size_t>(v - slab_begin)])) {
                     exposed_to_upper_air = true;
                 }
             }
@@ -1674,19 +1770,18 @@ std::vector<int> compute_upper_surface_heights(
     const std::int64_t n_sites = std::min(
         grid.total_size,
         static_cast<std::int64_t>(site_state.size()));
-    for (std::int64_t idx = 0; idx < n_sites; ++idx) {
-        if (static_cast<int>(site_state[static_cast<std::size_t>(idx)]) != active_val) {
-            continue;
+    const std::int64_t layer_stride = (grid.dim == 2)
+        ? static_cast<std::int64_t>(grid.SX)
+        : grid.stride_z;
+    for (int h = bottom; h <= top; ++h) {
+        const std::int64_t h_begin = static_cast<std::int64_t>(h) * layer_stride;
+        if (h_begin >= n_sites) break;
+        const std::int64_t max_lat = std::min(lateral_size, n_sites - h_begin);
+        for (std::int64_t lat = 0; lat < max_lat; ++lat) {
+            if (static_cast<int>(site_state[static_cast<std::size_t>(h_begin + lat)]) == active_val) {
+                heights[static_cast<std::size_t>(lat)] = h;
+            }
         }
-
-        const int h = grid.grow_coord(idx);
-        if (h < bottom || h > top) continue;
-
-        const std::int64_t lateral_idx = (grid.dim == 2)
-            ? grid.x_of(idx)
-            : static_cast<std::int64_t>(grid.x_of(idx)) + static_cast<std::int64_t>(grid.SX) * grid.y_of(idx);
-        heights[static_cast<std::size_t>(lateral_idx)] =
-            std::max(heights[static_cast<std::size_t>(lateral_idx)], h);
     }
 
     return heights;
@@ -1784,50 +1879,51 @@ SlabClusterMassResult compute_slab_cluster_masses(
     const std::int64_t n_sites = std::min(
         grid.total_size,
         static_cast<std::int64_t>(site_state.size()));
-    std::vector<char> visited(static_cast<std::size_t>(grid.total_size), 0);
-    std::deque<std::int64_t> queue;
+    const std::int64_t layer_stride = (grid.dim == 2)
+        ? static_cast<std::int64_t>(grid.SX)
+        : grid.stride_z;
+    const std::int64_t slab_begin = std::min(n_sites, static_cast<std::int64_t>(bottom) * layer_stride);
+    const std::int64_t slab_end = std::min(n_sites, static_cast<std::int64_t>(top + 1) * layer_stride);
+    if (slab_end <= slab_begin) return {};
+    const std::int64_t top_begin = std::min(n_sites, static_cast<std::int64_t>(top) * layer_stride);
+    const std::int64_t bottom_end = std::min(n_sites, static_cast<std::int64_t>(bottom + 1) * layer_stride);
+
+    std::vector<char> visited(static_cast<std::size_t>(slab_end - slab_begin), 0);
+    std::vector<std::int64_t> queue;
+    queue.reserve(static_cast<std::size_t>(layer_stride));
     std::int64_t neigh[6];
     std::uint64_t largest_spanning_mass = 0u;
     std::vector<std::int64_t> cluster_sizes;
 
-    for (std::int64_t idx = 0; idx < n_sites; ++idx) {
-        if (visited[static_cast<std::size_t>(idx)]) continue;
+    for (std::int64_t idx = slab_begin; idx < slab_end; ++idx) {
+        if (visited[static_cast<std::size_t>(idx - slab_begin)]) continue;
         if (static_cast<int>(site_state[static_cast<std::size_t>(idx)]) != active_val) {
             continue;
         }
 
-        const int h = grid.grow_coord(idx);
-        if (h < bottom || h > top) {
-            continue;
-        }
-
-        visited[static_cast<std::size_t>(idx)] = 1;
+        visited[static_cast<std::size_t>(idx - slab_begin)] = 1;
+        queue.clear();
         queue.push_back(idx);
         std::uint64_t component_mass = 0u;
         bool touches_bottom = false;
         bool touches_top = false;
 
-        while (!queue.empty()) {
-            const std::int64_t u = queue.front();
-            queue.pop_front();
+        for (std::size_t head = 0; head < queue.size(); ++head) {
+            const std::int64_t u = queue[head];
             ++component_mass;
-            const int hu = grid.grow_coord(u);
-            touches_bottom = touches_bottom || (hu == bottom);
-            touches_top = touches_top || (hu == top);
+            touches_bottom = touches_bottom || (u < bottom_end);
+            touches_top = touches_top || (u >= top_begin);
 
             const int nneigh = collect_neighbors(grid, u, neigh);
             for (int ni = 0; ni < nneigh; ++ni) {
                 const std::int64_t v = neigh[ni];
-                if (v < 0 || v >= n_sites) continue;
-                if (visited[static_cast<std::size_t>(v)]) continue;
+                if (v < slab_begin || v >= slab_end) continue;
+                if (visited[static_cast<std::size_t>(v - slab_begin)]) continue;
                 if (static_cast<int>(site_state[static_cast<std::size_t>(v)]) != active_val) {
                     continue;
                 }
 
-                const int hv = grid.grow_coord(v);
-                if (hv < bottom || hv > top) continue;
-
-                visited[static_cast<std::size_t>(v)] = 1;
+                visited[static_cast<std::size_t>(v - slab_begin)] = 1;
                 queue.push_back(v);
             }
         }
@@ -1868,24 +1964,22 @@ double compute_volume_fraction_between_upper_surfaces(
     const std::int64_t n_sites = std::min(
         grid.total_size,
         static_cast<std::int64_t>(site_state.size()));
-    for (std::int64_t idx = 0; idx < n_sites; ++idx) {
-        if (static_cast<int>(site_state[static_cast<std::size_t>(idx)]) != active_val) {
-            continue;
-        }
-
-        const std::int64_t lateral_idx = (grid.dim == 2)
-            ? grid.x_of(idx)
-            : static_cast<std::int64_t>(grid.x_of(idx)) + static_cast<std::int64_t>(grid.SX) * grid.y_of(idx);
-        if (lateral_idx < 0 ||
-            lateral_idx >= static_cast<std::int64_t>(current_heights.size())) {
-            continue;
-        }
-
-        const int h = grid.grow_coord(idx);
-        if (h < bottom || h > top) continue;
-        if (h > previous_heights[static_cast<std::size_t>(lateral_idx)] &&
-            h <= current_heights[static_cast<std::size_t>(lateral_idx)]) {
-            ++occupied_between_surfaces;
+    const std::int64_t layer_stride = (grid.dim == 2)
+        ? static_cast<std::int64_t>(grid.SX)
+        : grid.stride_z;
+    const std::int64_t lat_limit = static_cast<std::int64_t>(current_heights.size());
+    for (int h = bottom; h <= top; ++h) {
+        const std::int64_t h_begin = static_cast<std::int64_t>(h) * layer_stride;
+        if (h_begin >= n_sites) break;
+        const std::int64_t max_lat = std::min(lat_limit, n_sites - h_begin);
+        for (std::int64_t lat = 0; lat < max_lat; ++lat) {
+            if (h <= previous_heights[static_cast<std::size_t>(lat)] ||
+                h > current_heights[static_cast<std::size_t>(lat)]) {
+                continue;
+            }
+            if (static_cast<int>(site_state[static_cast<std::size_t>(h_begin + lat)]) == active_val) {
+                ++occupied_between_surfaces;
+            }
         }
     }
 
@@ -2369,66 +2463,67 @@ SlabFractionResult compute_slab_stabilized(
     std::vector<long long> bonds_by_sp(static_cast<std::size_t>(num_colors), 0);
 
     for (int h = bottom; h <= top; ++h) {
-        for (std::size_t lat = 0; lat < layer_sites; ++lat) {
-            const int val = grid.get_site(h, lat);
-            if (val <= 0) continue;
-            ++occupied_sites;
-            const int c = value_to_color_index(num_colors, val);
-            if (c >= 0 && c < num_colors) {
-                ++occ_by_sp[static_cast<std::size_t>(c)];
-            }
-            if (!is_node || num_colors > 1) {
-                int x = 0, y_lat = 0;
-                grid.decode_lat(lat, x, y_lat);
-                const std::size_t lat_xp = grid.lat_index((x + 1 == L) ? 0 : (x + 1), y_lat);
-                const int v_xp = grid.get_site(h, lat_xp);
-                if (!is_node && grid.is_open_bond(h, lat, 0) && v_xp == val) {
-                    ++open_bonds_in_slab;
-                    if (c >= 0 && c < num_colors) ++bonds_by_sp[static_cast<std::size_t>(c)];
+        std::size_t lat = 0;
+        for (int y_lat = 0; y_lat < grid.SY_lat; ++y_lat) {
+            for (int x = 0; x < L; ++x, ++lat) {
+                const int val = grid.get_site(h, lat);
+                if (val <= 0) continue;
+                ++occupied_sites;
+                const int c = value_to_color_index(num_colors, val);
+                if (c >= 0 && c < num_colors) {
+                    ++occ_by_sp[static_cast<std::size_t>(c)];
                 }
-                int v_yp = -1;
-                if (dim == 3) {
-                    const std::size_t lat_yp = grid.lat_index(x, (y_lat + 1 == L) ? 0 : (y_lat + 1));
-                    v_yp = grid.get_site(h, lat_yp);
-                    if (!is_node && grid.is_open_bond(h, lat, 1) && v_yp == val) {
+                if (!is_node || num_colors > 1) {
+                    const std::size_t lat_xp = grid.lat_index((x + 1 == L) ? 0 : (x + 1), y_lat);
+                    const int v_xp = grid.get_site(h, lat_xp);
+                    if (!is_node && grid.is_open_bond(h, lat, 0) && v_xp == val) {
                         ++open_bonds_in_slab;
                         if (c >= 0 && c < num_colors) ++bonds_by_sp[static_cast<std::size_t>(c)];
                     }
-                }
-                const int v_hp = (h < top) ? grid.get_site(h + 1, lat) : -1;
-                if (!is_node && h < top && grid.is_open_bond(h, lat, 2) && v_hp == val) {
-                    ++open_bonds_in_slab;
-                    if (c >= 0 && c < num_colors) ++bonds_by_sp[static_cast<std::size_t>(c)];
-                }
-
-                if (num_colors > 1) {
-                    bool touches_other_sp = false;
-                    if (L > 1) {
-                        if (v_xp > 0 && v_xp != val) {
-                            ++interspecies_contact_bonds;
-                            touches_other_sp = true;
+                    int v_yp = -1;
+                    if (dim == 3) {
+                        const std::size_t lat_yp = grid.lat_index(x, (y_lat + 1 == L) ? 0 : (y_lat + 1));
+                        v_yp = grid.get_site(h, lat_yp);
+                        if (!is_node && grid.is_open_bond(h, lat, 1) && v_yp == val) {
+                            ++open_bonds_in_slab;
+                            if (c >= 0 && c < num_colors) ++bonds_by_sp[static_cast<std::size_t>(c)];
                         }
-                        const int v_xm = grid.get_site(h, grid.lat_index((x == 0) ? (L - 1) : (x - 1), y_lat));
-                        if (v_xm > 0 && v_xm != val) touches_other_sp = true;
-                        if (dim == 3) {
-                            if (v_yp > 0 && v_yp != val) {
+                    }
+                    const int v_hp = (h < top) ? grid.get_site(h + 1, lat) : -1;
+                    if (!is_node && h < top && grid.is_open_bond(h, lat, 2) && v_hp == val) {
+                        ++open_bonds_in_slab;
+                        if (c >= 0 && c < num_colors) ++bonds_by_sp[static_cast<std::size_t>(c)];
+                    }
+
+                    if (num_colors > 1) {
+                        bool touches_other_sp = false;
+                        if (L > 1) {
+                            if (v_xp > 0 && v_xp != val) {
                                 ++interspecies_contact_bonds;
                                 touches_other_sp = true;
                             }
-                            const int v_ym = grid.get_site(h, grid.lat_index(x, (y_lat == 0) ? (L - 1) : (y_lat - 1)));
-                            if (v_ym > 0 && v_ym != val) touches_other_sp = true;
+                            const int v_xm = grid.get_site(h, grid.lat_index((x == 0) ? (L - 1) : (x - 1), y_lat));
+                            if (v_xm > 0 && v_xm != val) touches_other_sp = true;
+                            if (dim == 3) {
+                                if (v_yp > 0 && v_yp != val) {
+                                    ++interspecies_contact_bonds;
+                                    touches_other_sp = true;
+                                }
+                                const int v_ym = grid.get_site(h, grid.lat_index(x, (y_lat == 0) ? (L - 1) : (y_lat - 1)));
+                                if (v_ym > 0 && v_ym != val) touches_other_sp = true;
+                            }
                         }
-                    }
-                    if (h < top && v_hp > 0 && v_hp != val) {
-                        ++interspecies_contact_bonds;
-                        touches_other_sp = true;
-                    }
-                    if (h > bottom) {
-                        const int v_hm = grid.get_site(h - 1, lat);
-                        if (v_hm > 0 && v_hm != val) touches_other_sp = true;
-                    }
-                    if (touches_other_sp) {
-                        ++interspecies_contact_sites;
+                        if (h < top && v_hp > 0 && v_hp != val) {
+                            ++interspecies_contact_bonds;
+                            touches_other_sp = true;
+                        }
+                        if (h > bottom) {
+                            const int v_hm = grid.get_site(h - 1, lat);
+                            if (v_hm > 0 && v_hm != val) touches_other_sp = true;
+                        }
+                        if (touches_other_sp) {
+                            ++interspecies_contact_sites;
+                        }
                     }
                 }
             }
@@ -3177,8 +3272,15 @@ RawFractionsSeries network::create_raw_fractions(
     std::vector<double> f_current(static_cast<std::size_t>(num_colors), 0.0);
     std::vector<int> max_heights(static_cast<std::size_t>(num_colors), 0);
 
-    std::vector<std::int64_t> frontier;
-    std::vector<std::int64_t> next_frontier;
+    struct SlabFrontSite {
+        int h;
+        int x;
+        int y_lat;
+        std::size_t lat;
+    };
+
+    std::vector<SlabFrontSite> frontier;
+    std::vector<SlabFrontSite> next_frontier;
     frontier.reserve(static_cast<std::size_t>(base_size));
     next_frontier.reserve(static_cast<std::size_t>(base_size));
 
@@ -3220,7 +3322,9 @@ RawFractionsSeries network::create_raw_fractions(
             const int v = grid.get_site(0, lat);
             if (v != prefer_neg && v != -1) return false;
             grid.set_site(0, lat, active_val);
-            frontier.push_back(grid.encode_key(0, lat));
+            int bx = 0, by_lat = 0;
+            grid.decode_lat(lat, bx, by_lat);
+            frontier.push_back(SlabFrontSite{0, bx, by_lat, lat});
             ++N_current[static_cast<std::size_t>(color)];
             return true;
         };
@@ -3477,11 +3581,18 @@ RawFractionsSeries network::create_raw_fractions(
         next_frontier.clear();
         front_candidates.clear();
 
+        std::array<std::uint64_t, 128> p_thresh{};
+        for (int c_i = 0; c_i < num_colors; ++c_i) {
+            p_thresh[static_cast<std::size_t>(c_i)] =
+                all_random::bernoulli_threshold(p_curr[static_cast<std::size_t>(c_i)]);
+        }
+
+        int min_frontier_h = std::numeric_limits<int>::max();
+
         if (is_node) {
-            for (const std::int64_t u_key : frontier) {
-                int h = 0;
-                std::size_t lat = 0;
-                grid.decode_key(u_key, h, lat);
+            for (const SlabFrontSite& u_site : frontier) {
+                const int h = u_site.h;
+                const std::size_t lat = u_site.lat;
                 const int a_val = grid.get_site(h, lat);
                 if (a_val <= 0) continue;
 
@@ -3490,8 +3601,9 @@ RawFractionsSeries network::create_raw_fractions(
                     continue;
                 }
 
-                int x = 0, y_lat = 0;
-                grid.decode_lat(lat, x, y_lat);
+                const int x = u_site.x;
+                const int y_lat = u_site.y_lat;
+                const std::int64_t u_key = grid.encode_key(h, lat);
 
                 auto try_add_node_target = [&](const int nh, const std::size_t nlat) {
                     if (nh < grid.min_retained_h) return;
@@ -3522,24 +3634,29 @@ RawFractionsSeries network::create_raw_fractions(
                 const FrontCandidate chosen = front_candidates.candidate(slot, pick);
                 const int cor_idx = static_cast<int>(chosen.color_idx);
 
-                if (rng.uniform_real(0.0, 1.0) >= p_curr[static_cast<std::size_t>(cor_idx)]) {
-                    grid.set_site_key(viz_key, 0);
+                int h_viz = 0;
+                std::size_t lat_viz = 0;
+                grid.decode_key(viz_key, h_viz, lat_viz);
+
+                if (!rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
+                    grid.set_site(h_viz, lat_viz, 0);
                     continue;
                 }
 
-                grid.set_site_key(viz_key, color_to_active_value(num_colors, cor_idx));
-                next_frontier.push_back(viz_key);
+                grid.set_site(h_viz, lat_viz, color_to_active_value(num_colors, cor_idx));
+                int vx = 0, vy_lat = 0;
+                grid.decode_lat(lat_viz, vx, vy_lat);
+                next_frontier.push_back(SlabFrontSite{h_viz, vx, vy_lat, lat_viz});
+                min_frontier_h = std::min(min_frontier_h, h_viz);
                 ++N_current[static_cast<std::size_t>(cor_idx)];
-                const int h_viz = grid.grow_coord(viz_key);
                 if (h_viz > max_heights[static_cast<std::size_t>(cor_idx)]) {
                     max_heights[static_cast<std::size_t>(cor_idx)] = h_viz;
                 }
             }
         } else {
-            for (const std::int64_t u_key : frontier) {
-                int h = 0;
-                std::size_t lat = 0;
-                grid.decode_key(u_key, h, lat);
+            for (const SlabFrontSite& u_site : frontier) {
+                const int h = u_site.h;
+                const std::size_t lat = u_site.lat;
                 const int a_val = grid.get_site(h, lat);
                 if (a_val <= 0) continue;
 
@@ -3548,8 +3665,9 @@ RawFractionsSeries network::create_raw_fractions(
                     continue;
                 }
 
-                int x = 0, y_lat = 0;
-                grid.decode_lat(lat, x, y_lat);
+                const int x = u_site.x;
+                const int y_lat = u_site.y_lat;
+                const std::int64_t u_key = grid.encode_key(h, lat);
 
                 auto try_bond_neighbor = [&](const int nh,
                                              const std::size_t nlat,
@@ -3562,7 +3680,7 @@ RawFractionsSeries network::create_raw_fractions(
                         const int neigh_color = value_to_color_index(num_colors, vv);
                         if (neigh_color != cor_idx) return;
                         if (!grid.mark_tested_bond_packed(bond_ref)) return;
-                        if (rng.uniform_real(0.0, 1.0) < p_curr[static_cast<std::size_t>(cor_idx)]) {
+                        if (rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
                             grid.set_open_bond_packed(bond_ref);
                         }
                         return;
@@ -3573,7 +3691,7 @@ RawFractionsSeries network::create_raw_fractions(
                     if (!same_color && !no_color) return;
 
                     if (!grid.mark_tested_bond_packed(bond_ref)) return;
-                    if (rng.uniform_real(0.0, 1.0) < p_curr[static_cast<std::size_t>(cor_idx)]) {
+                    if (rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
                         front_candidates.add(grid.encode_key(nh, nlat),
                                              FrontCandidate{u_key, cor_idx, bond_ref});
                     }
@@ -3632,16 +3750,21 @@ RawFractionsSeries network::create_raw_fractions(
                 }
                 if (!valid) continue;
 
-                grid.set_site_key(viz_key, color_to_active_value(num_colors, winning_color));
+                int h_viz = 0;
+                std::size_t lat_viz = 0;
+                grid.decode_key(viz_key, h_viz, lat_viz);
+                grid.set_site(h_viz, lat_viz, color_to_active_value(num_colors, winning_color));
                 for (int i = 0; i < n_cand; ++i) {
                     const FrontCandidate fc = front_candidates.candidate(slot, i);
                     if (static_cast<int>(fc.color_idx) != winning_color) continue;
                     grid.set_open_bond_packed(fc.edge_bit);
                 }
 
-                next_frontier.push_back(viz_key);
+                int vx = 0, vy_lat = 0;
+                grid.decode_lat(lat_viz, vx, vy_lat);
+                next_frontier.push_back(SlabFrontSite{h_viz, vx, vy_lat, lat_viz});
+                min_frontier_h = std::min(min_frontier_h, h_viz);
                 ++N_current[static_cast<std::size_t>(winning_color)];
-                const int h_viz = grid.grow_coord(viz_key);
                 if (h_viz > max_heights[static_cast<std::size_t>(winning_color)]) {
                     max_heights[static_cast<std::size_t>(winning_color)] = h_viz;
                 }
@@ -3655,11 +3778,6 @@ RawFractionsSeries network::create_raw_fractions(
                 N_current[static_cast<std::size_t>(color)] == 0) {
                 died[static_cast<std::size_t>(color)] = true;
             }
-        }
-
-        int min_frontier_h = std::numeric_limits<int>::max();
-        for (const std::int64_t k : next_frontier) {
-            min_frontier_h = std::min(min_frontier_h, grid.grow_coord(k));
         }
 
         if (!all_equilibrated) {
@@ -3958,16 +4076,6 @@ NetworkPattern network::create_network(
 
     const int net_seed = rng.get_seed();
 
-    std::vector<std::int8_t> site_state(
-        static_cast<std::size_t>(grid.total_size),
-        static_cast<std::int8_t>(-1));
-    auto get_site = [&](const std::int64_t idx) -> int {
-        return static_cast<int>(site_state[static_cast<std::size_t>(idx)]);
-    };
-    auto set_site = [&](const std::int64_t idx, const int value) {
-        site_state[static_cast<std::size_t>(idx)] = static_cast<std::int8_t>(value);
-    };
-
     const bool save_lateral_observables = stop_config.save_lateral_observables;
 
     // Activation times are only required by consumers that retain/revisit the
@@ -3975,6 +4083,45 @@ NetworkPattern network::create_network(
     // an uint32_t for every visited site was its largest avoidable allocation.
     const bool needs_activation_time =
         save_compact || calculate_detailed_properties || save_lateral_observables;
+
+    const bool use_fast_3d_brick =
+        (dim == 3) &&
+        (lenght_network >= 1 && lenght_network <= 65535) &&
+        !needs_activation_time;
+
+    std::vector<std::int8_t> site_state;
+    if (!use_fast_3d_brick) {
+        site_state.assign(
+            static_cast<std::size_t>(grid.total_size),
+            static_cast<std::int8_t>(-1));
+    }
+    auto get_site = [&](const std::int64_t idx) -> int {
+        return static_cast<int>(site_state[static_cast<std::size_t>(idx)]);
+    };
+    auto set_site = [&](const std::int64_t idx, const int value) {
+        site_state[static_cast<std::size_t>(idx)] = static_cast<std::int8_t>(value);
+    };
+
+    std::unique_ptr<fast_growth_3d::BrickGrid3D_1C> brick_1c;
+    std::unique_ptr<fast_growth_3d::BrickGrid3D_NC> brick_nc;
+    std::vector<fast_growth_3d::FrontierCoord3D> frontier_3d;
+    std::vector<fast_growth_3d::FrontierCoord3D> next_frontier_3d;
+    std::vector<fast_growth_3d::FrontierCoord3D> touched_3d;
+    fast_growth_3d::OverflowCandTable3D cand_table_3d;
+
+    if (use_fast_3d_brick) {
+        const std::size_t init_front_cap =
+            std::min<std::size_t>(static_cast<std::size_t>(base_size), 1024u * 1024u);
+        frontier_3d.reserve(init_front_cap);
+        next_frontier_3d.reserve(init_front_cap);
+        if (num_colors == 1) {
+            brick_1c = std::make_unique<fast_growth_3d::BrickGrid3D_1C>(lenght_network);
+            touched_3d.reserve(init_front_cap);
+        } else {
+            brick_nc = std::make_unique<fast_growth_3d::BrickGrid3D_NC>(lenght_network);
+            cand_table_3d.reserve(init_front_cap);
+        }
+    }
 
     // activation times: UINT32_MAX means never activated
     std::vector<uint32_t> activation_time;
@@ -4046,16 +4193,20 @@ NetworkPattern network::create_network(
         std::fill(front_count.begin(), front_count.end(), 0u);
     };
 
-    auto record_height_activation = [&](const int color_idx, const std::int64_t idx) {
+    auto record_height_activation_xyz = [&](const int color_idx,
+                                            const int x,
+                                            const int y,
+                                            const int h) {
         if (!calculate_height_timeseries) return;
         if (color_idx < 0 || color_idx >= num_colors) return;
         const std::size_t c = static_cast<std::size_t>(color_idx);
-        const int h = grid.grow_coord(idx);
         front_sum_height[c] += static_cast<double>(h);
         front_sum_height_sq[c] += static_cast<double>(h) * static_cast<double>(h);
         ++front_count[c];
 
-        const std::size_t lateral_idx = lateral_index_of(idx);
+        const std::size_t lateral_idx = (dim == 2)
+            ? static_cast<std::size_t>(x)
+            : static_cast<std::size_t>(x + static_cast<std::int64_t>(grid.SX) * y);
         int& old_h = surface_height[c][lateral_idx];
         if (h <= old_h) return;
 
@@ -4074,14 +4225,26 @@ NetworkPattern network::create_network(
             surface_max_height[c] = h;
         }
     };
+
+    auto record_height_activation = [&](const int color_idx, const std::int64_t idx) {
+        if (!calculate_height_timeseries) return;
+        const int x = grid.x_of(idx);
+        const int y = (dim == 3) ? grid.y_of(idx) : 0;
+        const int h = grid.grow_coord(idx);
+        record_height_activation_xyz(color_idx, x, y, h);
+    };
     
-    frontier.reserve(static_cast<std::size_t>(base_size));
-    next_frontier.reserve(static_cast<std::size_t>(base_size));
+    if (!use_fast_3d_brick) {
+        frontier.reserve(static_cast<std::size_t>(base_size));
+        next_frontier.reserve(static_cast<std::size_t>(base_size));
+    }
 
     SparseFrontCandidates front_candidates(
-        stop_config.dynamic_height ? 0 : grid.total_size,
-        stop_config.dynamic_height);
-    front_candidates.reserve_frontier(static_cast<std::size_t>(base_size));
+        (use_fast_3d_brick || stop_config.dynamic_height) ? 0 : grid.total_size,
+        use_fast_3d_brick || stop_config.dynamic_height);
+    if (!use_fast_3d_brick) {
+        front_candidates.reserve_frontier(static_cast<std::size_t>(base_size));
+    }
 
     auto commit_step = [&](const int t_k,
                            const std::vector<double>& p_vec,
@@ -4143,6 +4306,27 @@ NetworkPattern network::create_network(
         const int active_val = color_to_active_value(num_colors, c);
 
         auto activate_base_site = [&](const std::int64_t idx) -> bool {
+            if (use_fast_3d_brick) {
+                const int x = static_cast<int>(idx % grid.SX);
+                const int y = static_cast<int>((idx / grid.SX) % grid.SY);
+                if (num_colors == 1) {
+                    if (!brick_1c->try_activate_base(x, y)) return false;
+                } else {
+                    brick_nc->ensure_height(1);
+                    const int v = brick_nc->get_site_xyz(x, y, 0);
+                    if (v != prefer_neg && v != -1) return false;
+                    brick_nc->set_site_xyz(x, y, 0, active_val);
+                }
+                frontier_3d.push_back(fast_growth_3d::FrontierCoord3D{
+                    0,
+                    static_cast<std::uint16_t>(x),
+                    static_cast<std::uint16_t>(y)
+                });
+                ++N_current[c];
+                record_height_activation_xyz(c, x, y, 0);
+                return true;
+            }
+
             const int v = get_site(idx);
             if (v != prefer_neg && v != -1) return false;
 
@@ -4374,10 +4558,12 @@ NetworkPattern network::create_network(
     std::vector<std::pair<std::uint64_t, std::uint64_t>> edge_pairs;
     std::unique_ptr<TestedBondBitmap> tested_bonds_bitmap;
     DynamicTestedBondBitmap tested_bonds_dynamic;
-    if (stop_config.dynamic_height) {
-        tested_bonds_dynamic.ensure_capacity(static_cast<std::size_t>(grid.total_size));
-    } else {
-        tested_bonds_bitmap = std::make_unique<TestedBondBitmap>(grid);
+    if (!use_fast_3d_brick && !is_node) {
+        if (stop_config.dynamic_height) {
+            tested_bonds_dynamic.ensure_capacity(static_cast<std::size_t>(grid.total_size));
+        } else {
+            tested_bonds_bitmap = std::make_unique<TestedBondBitmap>(grid);
+        }
     }
     std::unique_ptr<TestedBondBitmap> open_bonds;
     if (calculate_detailed_properties) {
@@ -4437,7 +4623,9 @@ NetworkPattern network::create_network(
             static_cast<std::size_t>(new_total),
             static_cast<std::int8_t>(-1));
 
-        tested_bonds_dynamic.ensure_capacity(static_cast<std::size_t>(new_total));
+        if (!is_node) {
+            tested_bonds_dynamic.ensure_capacity(static_cast<std::size_t>(new_total));
+        }
 
         if (needs_activation_time) {
             if (static_cast<std::size_t>(new_total) > activation_time.capacity()) {
@@ -4522,8 +4710,17 @@ NetworkPattern network::create_network(
     std::vector<double> previous_p_for_dynamics = p_curr;
     double previous_error = std::numeric_limits<double>::quiet_NaN();
 
+    int cur_max_frontier_z = 0;
+    int next_max_frontier_z = 0;
+
     for (int t = 1; t <= hard_max_steps; ++t) {
-        if (stop_config.dynamic_height && !frontier.empty()) {
+        if (use_fast_3d_brick) {
+            if (stop_config.dynamic_height && !frontier_3d.empty()) {
+                if (cur_max_frontier_z + 1 > grid.grow_top_coord()) {
+                    grid.resize_growth_height(cur_max_frontier_z + 2);
+                }
+            }
+        } else if (stop_config.dynamic_height && !frontier.empty()) {
             int max_frontier_h = 0;
             for (const std::int64_t idx : frontier) {
                 max_frontier_h = std::max(max_frontier_h, grid.grow_coord(idx));
@@ -4534,8 +4731,94 @@ NetworkPattern network::create_network(
         std::fill(N_current.begin(), N_current.end(), 0);
         std::fill(f_current.begin(), f_current.end(), 0.0);
         reset_front_height_accumulators();
+
+        if (use_fast_3d_brick) {
+            const int fixed_top_coord = grid.grow_top_coord();
+            const int needed_z = stop_config.dynamic_height
+                ? (cur_max_frontier_z + 2)
+                : std::min(grid.SZ, cur_max_frontier_z + 2);
+            if (num_colors == 1) {
+                brick_1c->ensure_height(needed_z);
+                if (!finished[0]) {
+                    bool perc_0 = percolated[0];
+                    if (is_node) {
+                        N_current[0] = calculate_height_timeseries
+                            ? fast_growth_3d::step_3d_1c<true, true>(
+                                *brick_1c, frontier_3d, next_frontier_3d, touched_3d,
+                                rng, p_curr[0], stop_config.dynamic_height, fixed_top_coord,
+                                stop_config.stop_at_percolation, percolation_height,
+                                max_heights[0], perc_0, percolation_rank[0], order_ctr,
+                                z_max_at_perc[0], next_max_frontier_z, record_height_activation_xyz)
+                            : fast_growth_3d::step_3d_1c<true, false>(
+                                *brick_1c, frontier_3d, next_frontier_3d, touched_3d,
+                                rng, p_curr[0], stop_config.dynamic_height, fixed_top_coord,
+                                stop_config.stop_at_percolation, percolation_height,
+                                max_heights[0], perc_0, percolation_rank[0], order_ctr,
+                                z_max_at_perc[0], next_max_frontier_z, record_height_activation_xyz);
+                    } else {
+                        N_current[0] = calculate_height_timeseries
+                            ? fast_growth_3d::step_3d_1c<false, true>(
+                                *brick_1c, frontier_3d, next_frontier_3d, touched_3d,
+                                rng, p_curr[0], stop_config.dynamic_height, fixed_top_coord,
+                                stop_config.stop_at_percolation, percolation_height,
+                                max_heights[0], perc_0, percolation_rank[0], order_ctr,
+                                z_max_at_perc[0], next_max_frontier_z, record_height_activation_xyz)
+                            : fast_growth_3d::step_3d_1c<false, false>(
+                                *brick_1c, frontier_3d, next_frontier_3d, touched_3d,
+                                rng, p_curr[0], stop_config.dynamic_height, fixed_top_coord,
+                                stop_config.stop_at_percolation, percolation_height,
+                                max_heights[0], perc_0, percolation_rank[0], order_ctr,
+                                z_max_at_perc[0], next_max_frontier_z, record_height_activation_xyz);
+                    }
+                    percolated[0] = perc_0;
+                } else {
+                    next_frontier_3d.clear();
+                    next_max_frontier_z = 0;
+                }
+            } else {
+                brick_nc->ensure_height(needed_z);
+                if (is_node) {
+                    if (calculate_height_timeseries) {
+                        fast_growth_3d::step_3d_nc<true, true>(
+                            *brick_nc, num_colors, frontier_3d, next_frontier_3d, cand_table_3d,
+                            rng, p_curr, finished, N_current, stop_config.dynamic_height,
+                            fixed_top_coord, stop_config.stop_at_percolation, percolation_height,
+                            max_heights, percolated, percolation_rank, order_ctr, z_max_at_perc,
+                            next_max_frontier_z, record_height_activation_xyz);
+                    } else {
+                        fast_growth_3d::step_3d_nc<true, false>(
+                            *brick_nc, num_colors, frontier_3d, next_frontier_3d, cand_table_3d,
+                            rng, p_curr, finished, N_current, stop_config.dynamic_height,
+                            fixed_top_coord, stop_config.stop_at_percolation, percolation_height,
+                            max_heights, percolated, percolation_rank, order_ctr, z_max_at_perc,
+                            next_max_frontier_z, record_height_activation_xyz);
+                    }
+                } else {
+                    if (calculate_height_timeseries) {
+                        fast_growth_3d::step_3d_nc<false, true>(
+                            *brick_nc, num_colors, frontier_3d, next_frontier_3d, cand_table_3d,
+                            rng, p_curr, finished, N_current, stop_config.dynamic_height,
+                            fixed_top_coord, stop_config.stop_at_percolation, percolation_height,
+                            max_heights, percolated, percolation_rank, order_ctr, z_max_at_perc,
+                            next_max_frontier_z, record_height_activation_xyz);
+                    } else {
+                        fast_growth_3d::step_3d_nc<false, false>(
+                            *brick_nc, num_colors, frontier_3d, next_frontier_3d, cand_table_3d,
+                            rng, p_curr, finished, N_current, stop_config.dynamic_height,
+                            fixed_top_coord, stop_config.stop_at_percolation, percolation_height,
+                            max_heights, percolated, percolation_rank, order_ctr, z_max_at_perc,
+                            next_max_frontier_z, record_height_activation_xyz);
+                    }
+                }
+            }
+        } else {
         next_frontier.clear();
         front_candidates.clear();
+        std::array<std::uint64_t, 128> p_thresh{};
+        for (int c_i = 0; c_i < num_colors; ++c_i) {
+            p_thresh[static_cast<std::size_t>(c_i)] =
+                all_random::bernoulli_threshold(p_curr[static_cast<std::size_t>(c_i)]);
+        }
 
         if (is_node) {
             // Site percolation (Leath/SOP): each perimeter target exposed by
@@ -4575,7 +4858,7 @@ NetworkPattern network::create_network(
                 const FrontCandidate chosen = front_candidates.candidate(slot, pick);
                 const int cor_idx = chosen.color_idx;
 
-                if (rng.uniform_real(0.0, 1.0) >= p_curr[cor_idx]) {
+                if (!rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
                     set_site(viz, 0);
                     continue;
                 }
@@ -4633,7 +4916,7 @@ NetworkPattern network::create_network(
                         if (neigh_color_idx != cor_idx) continue;
                         if (!mark_tested_bond(edge_bit)) continue;
 
-                        if (rng.uniform_real(0.0, 1.0) < p_curr[cor_idx]) {
+                        if (rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
                             open_bond(idx, viz_idx, edge_bit);
                         }
                         continue;
@@ -4648,7 +4931,7 @@ NetworkPattern network::create_network(
 
                     if (!mark_tested_bond(edge_bit)) continue;
 
-                    if (rng.uniform_real(0.0, 1.0) < p_curr[cor_idx]) {
+                    if (rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
                         front_candidates.add(viz_idx, FrontCandidate{idx, cor_idx, edge_bit});
                     }
                 }
@@ -4737,14 +5020,17 @@ NetworkPattern network::create_network(
                 }
             }
         }
+        } // end !use_fast_3d_brick
 
         for (int c = 0; c < num_colors; ++c) {
             f_current[c] = static_cast<double>(N_current[c]) / norm_factor;
         }
 
         if (t < 10 || t % progress_interval == 0) {
+            const std::size_t cur_next_f_sz =
+                use_fast_3d_brick ? next_frontier_3d.size() : next_frontier.size();
             std::cout << "[" << type_percolation << "] t=" << t
-                      << ", frontier=" << next_frontier.size();
+                      << ", frontier=" << cur_next_f_sz;
             for (int c = 0; c < num_colors; ++c) {
                 std::cout
                     << ", p" << (c + 1) << "=" << p_curr[c]
@@ -4904,8 +5190,16 @@ NetworkPattern network::create_network(
                     const int sample_top = std::min(
                         max_heights[static_cast<std::size_t>(c)],
                         analysis_top);
-                    std::vector<int> current_surface_heights =
-                        compute_upper_surface_heights(
+                    const int active_val_c = color_to_active_value(num_colors, c);
+                    std::vector<int> current_surface_heights = use_fast_3d_brick
+                        ? (num_colors == 1
+                            ? fast_growth_3d::compute_upper_surface_heights_3d(
+                                *brick_1c, lenght_network, grid.grow_top_coord(),
+                                active_val_c, analysis_bottom, sample_top)
+                            : fast_growth_3d::compute_upper_surface_heights_3d(
+                                *brick_nc, lenght_network, grid.grow_top_coord(),
+                                active_val_c, analysis_bottom, sample_top))
+                        : compute_upper_surface_heights(
                             grid,
                             num_colors,
                             c,
@@ -4915,8 +5209,17 @@ NetworkPattern network::create_network(
                     std::vector<int>& previous_surface_heights =
                         previous_surface_heights_by_species[static_cast<std::size_t>(c)];
                     if (!previous_surface_heights.empty()) {
-                        volume_sur_by_species[static_cast<std::size_t>(c)].push_back(
-                            compute_volume_fraction_between_upper_surfaces(
+                        const double vol_frac = use_fast_3d_brick
+                            ? (num_colors == 1
+                                ? fast_growth_3d::compute_volume_fraction_between_upper_surfaces_3d(
+                                    *brick_1c, lenght_network, grid.grow_top_coord(),
+                                    active_val_c, previous_surface_heights,
+                                    current_surface_heights, analysis_bottom, analysis_top)
+                                : fast_growth_3d::compute_volume_fraction_between_upper_surfaces_3d(
+                                    *brick_nc, lenght_network, grid.grow_top_coord(),
+                                    active_val_c, previous_surface_heights,
+                                    current_surface_heights, analysis_bottom, analysis_top))
+                            : compute_volume_fraction_between_upper_surfaces(
                                 grid,
                                 num_colors,
                                 c,
@@ -4924,7 +5227,8 @@ NetworkPattern network::create_network(
                                 previous_surface_heights,
                                 current_surface_heights,
                                 analysis_bottom,
-                                analysis_top));
+                                analysis_top);
+                        volume_sur_by_species[static_cast<std::size_t>(c)].push_back(vol_frac);
                         t_volume_sur_by_species[static_cast<std::size_t>(c)].push_back(
                             static_cast<int>(
                                 t_volume_sur_by_species[static_cast<std::size_t>(c)].size()) + 1);
@@ -4939,8 +5243,15 @@ NetworkPattern network::create_network(
                         compute_surface_gradient(grid, current_surface_heights));
                     h_sur_by_species[static_cast<std::size_t>(c)].push_back(
                         current_surface_heights);
-                    const double f_sur_value =
-                        compute_upper_surface_fraction(
+                    const double f_sur_value = use_fast_3d_brick
+                        ? (num_colors == 1
+                            ? fast_growth_3d::compute_upper_surface_fraction_3d(
+                                *brick_1c, lenght_network, grid.grow_top_coord(),
+                                active_val_c, sample_top, analysis_bottom)
+                            : fast_growth_3d::compute_upper_surface_fraction_3d(
+                                *brick_nc, lenght_network, grid.grow_top_coord(),
+                                active_val_c, sample_top, analysis_bottom))
+                        : compute_upper_surface_fraction(
                             grid,
                             num_colors,
                             c,
@@ -5097,7 +5408,12 @@ NetworkPattern network::create_network(
                                         stop_config.feedback_control_rule);
         }
 
-        frontier.swap(next_frontier);
+        if (use_fast_3d_brick) {
+            frontier_3d.swap(next_frontier_3d);
+            cur_max_frontier_z = next_max_frontier_z;
+        } else {
+            frontier.swap(next_frontier);
+        }
         p_curr.swap(p_next);
     }
 
@@ -5284,14 +5600,31 @@ NetworkPattern network::create_network(
             if (z_stat >= 0) {
                 const int analysis_top = z_stat + post_equilibrium_sampling_height_increment;
                 const int analysis_bottom = z_stat;
-                SlabClusterMassResult cluster_masses =
-                    compute_slab_cluster_masses(
+                SlabClusterMassResult cluster_masses;
+                if (use_fast_3d_brick) {
+                    const int active_val_c = color_to_active_value(num_colors, c);
+                    if (num_colors == 1) {
+                        fast_growth_3d::compute_slab_cluster_masses_3d(
+                            *brick_1c, lenght_network, grid.grow_top_coord(),
+                            active_val_c, analysis_bottom, analysis_top,
+                            cluster_masses.largest_spanning_mass,
+                            cluster_masses.cluster_sizes);
+                    } else {
+                        fast_growth_3d::compute_slab_cluster_masses_3d(
+                            *brick_nc, lenght_network, grid.grow_top_coord(),
+                            active_val_c, analysis_bottom, analysis_top,
+                            cluster_masses.largest_spanning_mass,
+                            cluster_masses.cluster_sizes);
+                    }
+                } else {
+                    cluster_masses = compute_slab_cluster_masses(
                         grid,
                         num_colors,
                         c,
                         site_state,
                         analysis_bottom,
                         analysis_top);
+                }
                 ps_out.M_L_by_species[static_cast<std::size_t>(c)] =
                     cluster_masses.largest_spanning_mass;
                 ps_out.M_cluster_sizes_by_species[static_cast<std::size_t>(c)] =
@@ -6184,8 +6517,10 @@ NetworkPattern network::animate_network(
 
     std::unique_ptr<TestedBondBitmap> tested_bonds_bitmap;
     DynamicTestedBondBitmap tested_bonds_dynamic;
-    if (!stop_config.dynamic_height) {
-        tested_bonds_bitmap = std::make_unique<TestedBondBitmap>(grid);
+    if (!is_node) {
+        if (!stop_config.dynamic_height) {
+            tested_bonds_bitmap = std::make_unique<TestedBondBitmap>(grid);
+        }
     }
     auto mark_tested_bond = [&](const std::uint64_t edge_bit) -> bool
     {
@@ -6236,6 +6571,11 @@ NetworkPattern network::animate_network(
         reset_front_height_accumulators();
         next_frontier.clear();
         front_candidates.clear();
+        std::array<std::uint64_t, 128> p_thresh{};
+        for (int c_i = 0; c_i < num_colors; ++c_i) {
+            p_thresh[static_cast<std::size_t>(c_i)] =
+                all_random::bernoulli_threshold(p_curr[static_cast<std::size_t>(c_i)]);
+        }
 
         if (is_node) {
             // Same activation logic used by create_network for site/SOP.
@@ -6273,7 +6613,7 @@ NetworkPattern network::animate_network(
                 const FrontCandidate chosen = front_candidates.candidate(slot, pick);
                 const int cor_idx = chosen.color_idx;
 
-                if (rng.uniform_real(0.0, 1.0) >= p_curr[cor_idx]) {
+                if (!rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
                     set_site(viz, 0);
                     activation_code[static_cast<std::size_t>(viz)] =
                         static_cast<NetworkPattern::state_t>(0);
@@ -6338,7 +6678,7 @@ NetworkPattern network::animate_network(
 
                         if (!mark_tested_bond(edge_bit)) continue;
 
-                        if (rng.uniform_real(0.0, 1.0) < p_curr[cor_idx]) {
+                        if (rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
                             edge_pairs.emplace_back(static_cast<std::uint64_t>(idx),
                                                     static_cast<std::uint64_t>(viz_idx));
                             edge_pairs.emplace_back(static_cast<std::uint64_t>(viz_idx),
@@ -6353,7 +6693,7 @@ NetworkPattern network::animate_network(
 
                     if (!mark_tested_bond(edge_bit)) continue;
 
-                    if (rng.uniform_real(0.0, 1.0) < p_curr[cor_idx]) {
+                    if (rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
                         front_candidates.add(viz_idx, FrontCandidate{idx, cor_idx, edge_bit});
                     }
                 }

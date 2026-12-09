@@ -5,9 +5,11 @@
 #include <boost/random/normal_distribution.hpp>
 #include <boost/random/uniform_int_distribution.hpp>
 #include <boost/random/uniform_real_distribution.hpp>
-#include <random>
-#include <limits>
+#include <cmath>
+#include <cstdint>
 #include <ctime>
+#include <limits>
+#include <random>
 
 // Template function to clip a value within a specified [min, max] range
 template<typename T>
@@ -33,13 +35,42 @@ class all_random {
         int get_seed() const { return seed_val; }
         
         // Provides reference to the internal generator (useful for std::shuffle, etc.)
-        boost::random::mt19937& get_gen();
+        inline boost::random::mt19937& get_gen() {
+            return gen;
+        }
 
         // Returns a uniformly distributed integer between [min, max]
-        int uniform_int(int min, int max);
+        inline int uniform_int(const int min, const int max) {
+            if (min == max) return min;
+            boost::random::uniform_int_distribution<int> dist(min, max);
+            return dist(gen);
+        }
 
         // Returns a uniformly distributed double between [min, max)
-        double uniform_real(const double min, const double max);
+        inline double uniform_real(const double min, const double max) {
+            boost::random::uniform_real_distribution<double> dist(min, max);
+            return dist(gen);
+        }
+
+        // Fast inline [0, 1) uniform double, IEEE-754 bit-identical to
+        // boost::random::uniform_real_distribution<double>(0.0, 1.0)(gen) for mt19937.
+        inline double uniform_real01() {
+            return static_cast<double>(gen()) * (1.0 / 4294967296.0);
+        }
+
+        // Precomputes integer threshold T in [0, 2^32] such that for every uint32_t u,
+        // (static_cast<uint64_t>(u) < T) is IEEE-754 bit-identical to
+        // (uniform_real(0.0, 1.0) < p).
+        static inline std::uint64_t bernoulli_threshold(const double p) {
+            if (p <= 0.0) return 0ULL;
+            if (p >= 1.0) return 0x100000000ULL;
+            return static_cast<std::uint64_t>(std::ceil(p * 4294967296.0));
+        }
+
+        inline bool bernoulli_thresh(const std::uint64_t thresh) {
+            const std::uint64_t u = static_cast<std::uint64_t>(gen());
+            return u < thresh;
+        }
 
         // Static utility function that generates a random seed across the full range of int
         static int generate_random_seed();

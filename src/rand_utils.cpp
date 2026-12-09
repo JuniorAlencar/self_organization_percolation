@@ -15,23 +15,6 @@ all_random::all_random(int seed) {
     }
 }
 
-// Returns reference to the internal generator
-boost::random::mt19937& all_random::get_gen() {
-    return gen;
-}
-
-// Generates a random integer uniformly distributed in [min, max]
-int all_random::uniform_int(const int min, const int max) {
-    boost::random::uniform_int_distribution<int> dist(min, max);
-    return dist(gen);
-}
-
-// Generates a random double uniformly distributed in [min, max)
-double all_random::uniform_real(const double min, const double max) {
-    boost::random::uniform_real_distribution<double> dist(min, max);
-    return dist(gen);
-}
-
 // Static function that generates a random seed using the full range of int
 // Uses std::random_device for entropy and std::mt19937 for fast generation
 int all_random::generate_random_seed() {
