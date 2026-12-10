@@ -138,14 +138,16 @@ for type_perc in type_perc_lst:
     for L, (num_runs, max_steps) in config.items():
         # Faixa visível na Fig. 3(b) e (c): xlim(0.0005, 0.4) para site e xlim(0.0005, 0.15) para bond
         if type_perc == 'bond':
-            # ~15 pts/década de dp=0.0005 até dp=0.15 (p0 de 0.5005 até 0.65)
+            # ~15 pts/década de dp=0.0005 até dp=0.15 (p0 de p_c + 0.0005 até p_c + 0.15)
             # Se quiser ir até p0=1.0 (dp=0.5), troque 0.15 por 0.5 e n=45
             dp_lst = np.geomspace(0.0005, 0.15, 40)
-            p0_lst = p0_bond + dp_lst
+            p0_c = p0_bond if dim == 2 else p0_bond_3D
+            p0_lst = p0_c + dp_lst
         else:
-            # ~15 pts/década de dp=0.0005 até p0=1.0 (dp=0.407254)
+            # ~15 pts/década de dp=0.0005 até p_c + 0.15
             dp_lst = np.geomspace(0.0005, 0.15, 40)
-            p0_lst = p0_site + dp_lst
+            p0_c = p0_site if dim == 2 else p0_site_3D
+            p0_lst = p0_c + dp_lst
         
 #        for p0 in p0_lst:
         for f_T in ft_lst:
@@ -177,4 +179,8 @@ for type_perc in type_perc_lst:
             )
             count += 1
 
-print(f"Sucesso! {count} scripts shell gerados na pasta shells/ (TMAX={max_steps}).")
+tmax_summary = ", ".join(
+    f"L={L_k}: {ms_k if (ms_k is not None and ms_k > 0) else 'free'}"
+    for L_k, (_, ms_k) in config.items()
+) or "nenhum L ativo"
+print(f"Sucesso! {count} scripts shell gerados na pasta shells/ (TMAX -> {tmax_summary}).")

@@ -37,6 +37,7 @@ def shell_data(
     gap_snapshot: str | None = None,
     tail_snapshot: str | None = None,
     tail_over_L: float | None = None,
+    height_timeseries=False,
     max_steps: int | None = None,
     **kwargs,
 ):
@@ -44,7 +45,7 @@ def shell_data(
     Generate a shell script to run SOP multiple times.
 
     New SOP executable signature:
-        ./build/SOP <L> <p0> <P0> <seed> <type_percolation> <c> <f_T> <dim> <num_colors> <rho_val> <Equilibration> [Properties] [Mode] [InitialLayout] [SurfaceObservables] [SaveAnimationWindowOnly] [ControlRule]
+        ./build/SOP <L> <p0> <P0> <seed> <type_percolation> <c> <f_T> <dim> <num_colors> <rho_val> <Equilibration> [Properties] [Mode] [InitialLayout] [SurfaceObservables] [SaveAnimationWindowOnly] [ControlRule] [HeightTimeseries] [MaxSteps]
 
     The update rule is:
         relative (default): p_i(t+1) = p_i(t) + c * (1 - f_i(t)/f_T) with headroom damping
@@ -133,6 +134,13 @@ def shell_data(
     if save_animation_window_only not in ("true", "false"):
         raise ValueError("save_animation_window_only must be true/false")
 
+    if isinstance(height_timeseries, bool):
+        height_timeseries = "true" if height_timeseries else "false"
+    else:
+        height_timeseries = str(height_timeseries).strip().lower()
+    if height_timeseries not in ("true", "false"):
+        raise ValueError("height_timeseries must be true/false")
+
     control_rule = str(control_rule).strip().lower()
     valid_control_rules = {"relative", "linear"}
     if control_rule not in valid_control_rules:
@@ -161,10 +169,11 @@ def shell_data(
         snapshot_exports.append(f'export SOP_FRACTION_TAIL_OVER_L="${{SOP_FRACTION_TAIL_OVER_L:-{tail_over_L}}}"')
     if max_steps is None and ("TMAX" in kwargs or "tmax" in kwargs):
         max_steps = kwargs.get("TMAX", kwargs.get("tmax"))
-    if max_steps is not None:
-        max_steps = int(max_steps)
-        if max_steps > 0:
-            snapshot_exports.append(f'export SOP_MAX_STEPS="${{SOP_MAX_STEPS:-{max_steps}}}"')
+    max_steps_val = int(max_steps) if max_steps is not None else 0
+    if max_steps_val > 0:
+        snapshot_exports.append(f"export SOP_MAX_STEPS={max_steps_val}")
+    else:
+        snapshot_exports.append("unset SOP_MAX_STEPS")
     snapshot_export_str = "\n".join(snapshot_exports)
     if snapshot_export_str:
         snapshot_export_str = "\n" + snapshot_export_str
@@ -196,6 +205,8 @@ InitialLayout="{initial_layout}"
 SurfaceObservables={surface_observables}
 SaveAnimationWindowOnly={save_animation_window_only}
 ControlRule="{control_rule}"
+HeightTimeseries={height_timeseries}
+MaxSteps={max_steps_val}
 FractionSamples={fraction_samples if fraction_samples is not None else 30}
 FractionGapOverL={fraction_gap_over_L}
 export SOP_FRACTION_SAMPLES="${{SOP_FRACTION_SAMPLES:-$FractionSamples}}"
@@ -206,7 +217,11 @@ if [[ "$ForceTopologicalCounts" == "true" ]]; then
 fi{snapshot_export_str}
 
 extra_args=()
-if [[ "$ControlRule" != "relative" ]]; then
+if [[ "$MaxSteps" -gt 0 ]]; then
+  extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule" "$HeightTimeseries" "$MaxSteps")
+elif [[ "$HeightTimeseries" != "false" ]]; then
+  extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule" "$HeightTimeseries")
+elif [[ "$ControlRule" != "relative" ]]; then
   extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule")
 elif [[ "$SaveAnimationWindowOnly" != "false" ]]; then
   extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly")
@@ -237,7 +252,7 @@ if ! command -v /usr/bin/time >/dev/null 2>&1; then
   exit 1
 fi
 
-export L p0 P0 seed type c f_T dim num_colors Equilibration Properties Mode InitialLayout SurfaceObservables SaveAnimationWindowOnly ControlRule
+export L p0 P0 seed type c f_T dim num_colors Equilibration Properties Mode InitialLayout SurfaceObservables SaveAnimationWindowOnly ControlRule HeightTimeseries MaxSteps
 
 TOTAL=$(( num_runs * ${{#rho[@]}} ))
 if [[ "$TOTAL" -le 0 ]]; then
@@ -375,7 +390,11 @@ parallel -j "$JOBS" --bar --halt soon,fail=1 --colsep '\t' '
   RHO={{1}}
   RUN={{2}}
   extra_args=()
-  if [[ "$ControlRule" != "relative" ]]; then
+  if [[ "$MaxSteps" -gt 0 ]]; then
+    extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule" "$HeightTimeseries" "$MaxSteps")
+  elif [[ "$HeightTimeseries" != "false" ]]; then
+    extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule" "$HeightTimeseries")
+  elif [[ "$ControlRule" != "relative" ]]; then
     extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule")
   elif [[ "$SaveAnimationWindowOnly" != "false" ]]; then
     extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly")
@@ -420,6 +439,8 @@ InitialLayout="{initial_layout}"
 SurfaceObservables={surface_observables}
 SaveAnimationWindowOnly={save_animation_window_only}
 ControlRule="{control_rule}"
+HeightTimeseries={height_timeseries}
+MaxSteps={max_steps_val}
 FractionSamples={fraction_samples if fraction_samples is not None else 30}
 FractionGapOverL={fraction_gap_over_L}
 export SOP_FRACTION_SAMPLES="${{SOP_FRACTION_SAMPLES:-$FractionSamples}}"
@@ -430,7 +451,11 @@ if [[ "$ForceTopologicalCounts" == "true" ]]; then
 fi{snapshot_export_str}
 
 extra_args=()
-if [[ "$ControlRule" != "relative" ]]; then
+if [[ "$MaxSteps" -gt 0 ]]; then
+  extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule" "$HeightTimeseries" "$MaxSteps")
+elif [[ "$HeightTimeseries" != "false" ]]; then
+  extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule" "$HeightTimeseries")
+elif [[ "$ControlRule" != "relative" ]]; then
   extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly" "$ControlRule")
 elif [[ "$SaveAnimationWindowOnly" != "false" ]]; then
   extra_args=("$Properties" "$Mode" "$InitialLayout" "$SurfaceObservables" "$SaveAnimationWindowOnly")
@@ -771,6 +796,38 @@ DEFAULT_TARGET_SAMPLES_POR_L = {
     16384: 100,
 }
 
+DEFAULT_MAX_STEPS_POR_L_2D = {
+    512: 1500,
+    1024: 2000,
+    1448: 2400,
+    2048: 3000,
+    2896: 3800,
+    4096: 4500,
+    4598: 4800,
+    5161: 5200,
+    5793: 5600,
+    6502: 6000,
+    7298: 6500,
+    8192: 7000,
+    9742: 7800,
+    11585: 8800,
+    13777: 9800,
+    16384: 11000,
+}
+
+DEFAULT_MAX_STEPS_POR_L_3D = {
+    64: 1000,
+    128: 1200,
+    256: 1300,
+    512: 1400,
+    645: 1500,
+    813: 1600,
+    1024: 1700,
+    1290: 1750,
+    1625: 1800,
+    2048: 2000,
+}
+
 
 def find_dynamic_file(script_dir: Path | None = None) -> Path:
     if script_dir is None:
@@ -816,14 +873,22 @@ def load_filtered_dynamic(
 
 
 def resolve_existing_ft_and_samples(
-    df_sub: pd.DataFrame, type_perc: str, L: int, ft_target: float, atol: float = 1e-4
+    df_sub: pd.DataFrame,
+    type_perc: str,
+    L: int,
+    ft_target: float,
+    atol: float = 1e-4,
+    target_tmax: int | None = None,
 ) -> tuple[float, int]:
     """
     Procura em all_data_dynamic.dat se ja existe uma serie em (type_perc, L) com f_T
-    dentro de `atol` de `ft_target`. Se existir, retorna o f_T exato gravado e seu N_samples.
+    dentro de `atol` de `ft_target` (filtrando por `TMAX == target_tmax` quando especificado).
+    Se existir, retorna o f_T exato gravado e seu N_samples.
     Caso contrario, retorna (round(ft_target, 7), 0).
     """
     cand = df_sub[(df_sub['type_perc'] == type_perc) & (df_sub['L'] == L)].copy()
+    if target_tmax is not None and 'TMAX' in cand.columns:
+        cand = cand[cand['TMAX'] == int(target_tmax)].copy()
     if cand.empty:
         return round(float(ft_target), 7), 0
     cand['diff'] = (cand['f_T'] - ft_target).abs()
@@ -841,6 +906,8 @@ def build_all_convergence_jobs(
     const_ft_grid: dict[str, list[float]] | None = None,
     l_min: int = 1024,
     script_dir: Path | None = None,
+    max_steps_por_L: dict[int, int] | None = None,
+    max_steps: int | None = None,
 ) -> pd.DataFrame:
     """
     Monta todos os pontos (prefixo, descricao_grupo, type_perc, L, f_T, curr_samples, target_samples, needed)
@@ -873,11 +940,23 @@ def build_all_convergence_jobs(
     seen_keys = set()
     all_records = []
 
+    def resolve_tmax_for_L(L_val: int) -> int | None:
+        if max_steps is not None:
+            ms = int(max_steps)
+            return ms if ms > 0 else 0
+        if max_steps_por_L is not None and int(L_val) in max_steps_por_L:
+            ms = int(max_steps_por_L[int(L_val)])
+            return ms if ms > 0 else 0
+        return None
+
     def add_point(prefix: str, group_desc: str, type_perc: str, L: int, ft_req: float, atol: float = 1e-4):
         if int(L) < l_min or int(L) not in target_samples_por_L:
             return
-        ft_exact, curr = resolve_existing_ft_and_samples(df_sub, type_perc, L, ft_req, atol=atol)
-        key = (type_perc, int(L), f'{ft_exact:.6e}')
+        tmax_L = resolve_tmax_for_L(int(L))
+        ft_exact, curr = resolve_existing_ft_and_samples(
+            df_sub, type_perc, L, ft_req, atol=atol, target_tmax=tmax_L
+        )
+        key = (type_perc, int(L), f'{ft_exact:.6e}', tmax_L)
         if key in seen_keys:
             return
         seen_keys.add(key)
@@ -889,6 +968,7 @@ def build_all_convergence_jobs(
             'type_perc': type_perc,
             'L': int(L),
             'f_T': ft_exact,
+            'max_steps': tmax_L if (tmax_L is not None and tmax_L > 0) else None,
             'curr': curr,
             'target': target,
             'needed': needed,
@@ -952,15 +1032,27 @@ def generate_convergence_shells(
     l_min: int = 1024,
     target_samples_por_L: dict[int, int] | None = None,
     const_ft_grid: dict[str, list[float]] | None = None,
+    max_steps: int | None = None,
+    max_steps_por_L: dict[int, int] | str | None = 'auto',
     script_dir: Path | None = None,
 ):
     """
     Gera scripts shell para equalizar N_samples de convergencia.
+    Por padrao (`max_steps_por_L='auto'`), usa `DEFAULT_MAX_STEPS_POR_L_2D` (ou 3D) para truncar em TMAX(L).
+    Passe `max_steps_por_L=None, max_steps=None` para series livres (TMAX=free).
     """
     if type_lst is None:
         type_lst = ['node', 'bond']
     if target_samples_por_L is None:
         target_samples_por_L = DEFAULT_TARGET_SAMPLES_POR_L
+    if max_steps_por_L == 'auto':
+        resolved_max_steps_por_L: dict[int, int] | None = (
+            DEFAULT_MAX_STEPS_POR_L_2D if dim == 2 else DEFAULT_MAX_STEPS_POR_L_3D
+        )
+    elif isinstance(max_steps_por_L, dict) or max_steps_por_L is None:
+        resolved_max_steps_por_L = max_steps_por_L
+    else:
+        raise ValueError("max_steps_por_L must be 'auto', a dict[L, max_steps], or None")
     if script_dir is None:
         script_dir = Path(__file__).resolve().parent
 
@@ -970,7 +1062,8 @@ def generate_convergence_shells(
     )
     df_jobs = build_all_convergence_jobs(
         df_sub, type_lst=type_lst, target_samples_por_L=target_samples_por_L,
-        const_ft_grid=const_ft_grid, l_min=l_min, script_dir=script_dir
+        const_ft_grid=const_ft_grid, l_min=l_min, script_dir=script_dir,
+        max_steps_por_L=resolved_max_steps_por_L, max_steps=max_steps,
     )
 
     print('=' * 105)
@@ -1002,16 +1095,19 @@ def generate_convergence_shells(
         tp = row['type_perc']
         L = int(row['L'])
         ft = float(row['f_T'])
+        row_ms = row.get('max_steps')
+        job_max_steps = int(row_ms) if (row_ms is not None and pd.notna(row_ms) and int(row_ms) > 0) else None
         curr = int(row['curr'])
         target = int(row['target'])
         needed = int(row['needed'])
 
+        tmax_tag = f'_tmax_{job_max_steps}' if job_max_steps is not None else ''
         exec_name = (
             f'{prefix}_{tp}_L_{L}_ft_{ft:.6e}_c_{c:g}_nc_{nc}_dim_{dim}'
-            f'_p0_{p0:g}_P0_{P0:g}_{ControlRule}_{Mode}_{InitialLayout}.sh'
+            f'_p0_{p0:g}_P0_{P0:g}{tmax_tag}_{ControlRule}_{Mode}_{InitialLayout}.sh'
         )
         if needed > 0:
-            active_jobs.append((prefix, grp, tp, L, ft, curr, target, needed, exec_name))
+            active_jobs.append((prefix, grp, tp, L, ft, job_max_steps, curr, target, needed, exec_name))
 
     for prefix, title in [
         ('minimum_power', f'1) PONTOS DE f_{{T,min}}(L) (L >= {l_min})'),
@@ -1036,12 +1132,13 @@ def generate_convergence_shells(
     try:
         working_dir = script_dir.parent if script_dir.name == 'src' else script_dir
         os.chdir(working_dir)
-        for prefix, grp, tp, L, ft, curr, target, num_runs, exec_name in active_jobs:
+        for prefix, grp, tp, L, ft, job_max_steps, curr, target, num_runs, exec_name in active_jobs:
             shell_data(
                 L, tp, p0, seed, c, ft, dim, nc, num_runs, [1 / nc],
                 exec_name, P0, Equilibration, multi,
                 properties=Properties, mode=Mode,
                 initial_layout=InitialLayout, control_rule=ControlRule,
+                max_steps=job_max_steps,
             )
     finally:
         os.chdir(previous_dir)
@@ -1049,7 +1146,7 @@ def generate_convergence_shells(
     print('\n' + '=' * 105)
     for prefix in ['minimum_power', 'conv_const', 'conv_scaled']:
         cnt = sum(1 for j in active_jobs if j[0] == prefix)
-        runs = sum(j[7] for j in active_jobs if j[0] == prefix)
+        runs = sum(j[8] for j in active_jobs if j[0] == prefix)
         print(f"  Prefixo '{prefix}_*.sh': {cnt:3d} arquivos gerados ({runs:6d} amostras faltantes)")
-    print(f"  TOTAL GERAL (L >= {l_min}): {len(active_jobs)} arquivos shell gerados em shells/ ({sum(j[7] for j in active_jobs)} amostras)")
+    print(f"  TOTAL GERAL (L >= {l_min}): {len(active_jobs)} arquivos shell gerados em shells/ ({sum(j[8] for j in active_jobs)} amostras)")
     print('=' * 105)

@@ -476,6 +476,12 @@ void save_data::save_percolation_json(const PercolationSeries& ps,
             ofs << "    \"growth_test_stop_time\": "
                 << ps.growth_test_stop_time << ",\n";
         }
+        if (ps.configured_hard_max_steps > 0) {
+            ofs << "    \"TMAX\": "
+                << ps.configured_hard_max_steps << ",\n";
+        } else if (ps.configured_hard_max_steps == 0) {
+            ofs << "    \"TMAX\": \"free\",\n";
+        }
         if (ps.equilibrium_consecutive_steps > 0) {
             ofs << "    \"growth_test_stop_criterion\": \"alive_species_pt_derivative_stability_or_death\",\n";
             ofs << "    \"growth_test_equilibrium_consecutive_steps\": "

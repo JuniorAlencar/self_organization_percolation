@@ -5272,7 +5272,8 @@ NetworkPattern network::create_network(
                     previous_surface_heights = std::move(current_surface_heights);
                 }
             }
-            if (any_running && all_running_equilibrated) {
+            if (stop_config.hard_max_steps <= 0 &&
+                any_running && all_running_equilibrated) {
                 bool all_reached_post_equilibrium_height = true;
                 for (int c = 0; c < num_colors; ++c) {
                     if (finished[c]) continue;
@@ -5522,6 +5523,8 @@ NetworkPattern network::create_network(
         }
         ps_out.growth_test_stop_reason = growth_test_stop_reason;
         ps_out.growth_test_stop_time = growth_test_stop_time;
+        ps_out.configured_hard_max_steps =
+            (stop_config.hard_max_steps > 0) ? hard_max_steps : 0;
         ps_out.equilibrium_consecutive_steps =
             stop_config.equilibrium_consecutive_steps;
         ps_out.dynamics_window_steps = stop_config.dynamics_window_steps;
@@ -5538,6 +5541,7 @@ NetworkPattern network::create_network(
         ps_out.species_final_status.clear();
         ps_out.growth_test_stop_reason.clear();
         ps_out.growth_test_stop_time = -1;
+        ps_out.configured_hard_max_steps = -1;
         ps_out.equilibrium_consecutive_steps = -1;
         ps_out.dynamics_window_steps = -1;
         ps_out.post_equilibrium_extra_steps = -1;
@@ -6988,7 +6992,8 @@ NetworkPattern network::animate_network(
                     previous_surface_heights = std::move(current_surface_heights);
                 }
             }
-            if (any_running && all_running_equilibrated) {
+            if (stop_config.hard_max_steps <= 0 &&
+                any_running && all_running_equilibrated) {
                 bool all_reached_post_equilibrium_height = true;
                 for (int c = 0; c < num_colors; ++c) {
                     if (finished[c]) continue;
@@ -7328,6 +7333,8 @@ NetworkPattern network::animate_network(
         }
         ps_out.growth_test_stop_reason = growth_test_stop_reason;
         ps_out.growth_test_stop_time = growth_test_stop_time;
+        ps_out.configured_hard_max_steps =
+            (stop_config.hard_max_steps > 0) ? hard_max_steps : 0;
         ps_out.equilibrium_consecutive_steps =
             stop_config.equilibrium_consecutive_steps;
         ps_out.dynamics_window_steps = stop_config.dynamics_window_steps;
@@ -7344,6 +7351,7 @@ NetworkPattern network::animate_network(
         ps_out.species_final_status.clear();
         ps_out.growth_test_stop_reason.clear();
         ps_out.growth_test_stop_time = -1;
+        ps_out.configured_hard_max_steps = -1;
         ps_out.equilibrium_consecutive_steps = -1;
         ps_out.dynamics_window_steps = -1;
         ps_out.post_equilibrium_extra_steps = -1;

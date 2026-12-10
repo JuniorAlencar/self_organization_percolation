@@ -1262,39 +1262,62 @@ def _as_list(val):
     return [val]
 
 
+DIM_DEFAULTS = {
+    2: {
+        "L_cutoff": 4096,
+        "p0": 0.8,
+        "exponent": 3.2,
+        "nu_fixed": 4.0 / 3.0,  # 1/nu = 0.75
+    },
+    3: {
+        "L_cutoff": 256,
+        "p0": 0.5,
+        "exponent": 1.37,
+        "nu_fixed": 1.0 / 1.1410,  # 1/nu = 1.1410
+    },
+}
+
+
 def build_p_inf_dataframe(
     df_series: pd.DataFrame,
     L_lst,
     ft_lst,
-    L_cutoff: int = 2048,
+    L_cutoff: int | None = None,
     type_perc=("node", "bond"),
     nc=2,
     order=0,
-    p0=0.8,
+    p0=None,
     P0=0.2,
     c=0.05,
     dim=2,
     initial_layout="alternating",
     control_rule="linear",
     rho=None,
-    exclude_tmax_zero: bool = True,
+    exclude_tmax_zero: bool = False,
     require_all_L: bool = True,
-    exponent: float = 3.2,
+    exponent: float | None = None,
     require_all_orders: bool = True,
     min_survival_frac: float = 1.0,
     p_max: float | None = 0.85,
     fix_nu: bool = True,
-    nu_fixed: float = 4.0 / 3.0,
+    nu_fixed: float | None = None,
     return_missing: bool = False,
 ):
     """
     Filtra df_series pelos parâmetros informados (incluindo p_mean < p_max),
     realiza o ajuste FSS (p*(L) = p_inf + B * L^(-1/nu)) para L >= L_cutoff e
     retorna um DataFrame organizado por type_perc, nc, order, etc., contendo
-    x_c = f_T**3.2 e p_inf.
+    x_c = f_T**exponent e p_inf.
+
+    Quando L_cutoff, p0, exponent ou nu_fixed são None, usa os padrões
+    associados a dim (2D: L_cutoff=4096, p0=0.8, exponent=3.2, 1/nu=0.75;
+    3D: L_cutoff=256, p0=0.5, exponent=1.37, 1/nu=1.1410).
     """
     L_target = np.asarray(list(L_lst), dtype=float)
     ft_target = np.asarray(list(ft_lst), dtype=float)
+
+    if p0 is None and isinstance(dim, (int, np.integer)) and int(dim) in DIM_DEFAULTS:
+        p0 = DIM_DEFAULTS[int(dim)]["p0"]
 
     df = filter_complete_orders(df_series, min_survival_frac=min_survival_frac) if require_all_orders else df_series.copy()
     if exclude_tmax_zero and "TMAX" in df.columns:
@@ -1352,6 +1375,14 @@ def build_p_inf_dataframe(
         if not isinstance(group_vals, tuple):
             group_vals = (group_vals,)
         group_meta = dict(zip(group_cols, group_vals))
+        g_dim = int(group_meta.get("dim", 2))
+        d_cfg = DIM_DEFAULTS.get(g_dim, DIM_DEFAULTS[2])
+        eff_L_cutoff = int(L_cutoff) if L_cutoff is not None else int(d_cfg["L_cutoff"])
+        eff_exponent = float(exponent) if exponent is not None else float(d_cfg["exponent"])
+        eff_nu_fixed = float(nu_fixed) if nu_fixed is not None else float(d_cfg["nu_fixed"])
+
+        if p0 is None and "p0" in group_meta and not np.isclose(float(group_meta["p0"]), float(d_cfg["p0"]), atol=1e-9, rtol=1e-6):
+            continue
 
         for ft in ft_target:
             df_sub = (
@@ -1359,6 +1390,22 @@ def build_p_inf_dataframe(
                 .sort_values("L")
                 .reset_index(drop=True)
             )
+            if "TMAX" in df_sub.columns and df_sub["L"].duplicated().any():
+                sort_cols = ["L", "_tmax_nz"]
+                sort_asc = [True, False]
+                if "N_samples" in df_sub.columns:
+                    sort_cols.append("N_samples")
+                    sort_asc.append(False)
+                sort_cols.append("TMAX")
+                sort_asc.append(False)
+                df_sub = (
+                    df_sub.assign(_tmax_nz=(df_sub["TMAX"].to_numpy(dtype=float) != 0).astype(int))
+                    .sort_values(sort_cols, ascending=sort_asc)
+                    .drop_duplicates(subset=["L"], keep="first")
+                    .drop(columns=["_tmax_nz"])
+                    .sort_values("L")
+                    .reset_index(drop=True)
+                )
             present_L = set(df_sub["L"].unique())
             missing_L = set(L_target) - present_L
 
@@ -1371,7 +1418,7 @@ def build_p_inf_dataframe(
             p_vals = df_sub["p_mean"].to_numpy(dtype=float)
             err_vals = df_sub["p_err"].to_numpy(dtype=float)
 
-            valid_mask = np.isfinite(L_vals) & np.isfinite(p_vals) & (L_vals >= float(L_cutoff))
+            valid_mask = np.isfinite(L_vals) & np.isfinite(p_vals) & (L_vals >= float(eff_L_cutoff))
             if np.sum(valid_mask) < 2:
                 continue
 
@@ -1380,9 +1427,9 @@ def build_p_inf_dataframe(
                     L_vals,
                     p_vals,
                     err_vals,
-                    L_min_cutoff=L_cutoff,
+                    L_min_cutoff=eff_L_cutoff,
                     fix_nu=fix_nu,
-                    nu_fixed=nu_fixed,
+                    nu_fixed=eff_nu_fixed,
                 )
             except Exception:
                 continue
@@ -1392,9 +1439,9 @@ def build_p_inf_dataframe(
 
             rows.append({
                 **group_meta,
-                "L_cutoff": int(L_cutoff),
+                "L_cutoff": int(eff_L_cutoff),
                 "f_T": float(ft),
-                "x_c": float(ft) ** exponent,
+                "x_c": float(ft) ** eff_exponent,
                 "p_inf": float(res["A"]),
                 "p_inf_err": float(res["A_err"]),
                 "B": float(res["B"]),

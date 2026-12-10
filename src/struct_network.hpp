@@ -153,6 +153,7 @@ struct PercolationSeries {
     std::vector<int> species_final_status;
     std::string growth_test_stop_reason;
     int growth_test_stop_time = -1;
+    int configured_hard_max_steps = -1;
     int equilibrium_consecutive_steps = -1;
     int dynamics_window_steps = -1;
     int post_equilibrium_extra_steps = -1;
