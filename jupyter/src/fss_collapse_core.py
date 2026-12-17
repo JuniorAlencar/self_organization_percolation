@@ -1262,20 +1262,125 @@ def _as_list(val):
     return [val]
 
 
+CONFIG_2D = {
+    #   L:    (N_samples, max_steps)
+    512:  (1400,  1500),
+    1024:  (1000,  2000),
+    1448:  ( 900,  2400),
+    2048:  ( 800,  3000),
+    2896:  ( 600,  3800),
+    4096:  ( 400,  4500),
+    4598:  ( 360,  4800),
+    5161:  ( 330,  5200),
+    5793:  ( 300,  5600),
+    6502:  ( 265,  6000),
+    7298:  ( 230,  6500),
+    8192:  ( 200,  7000),
+    9742:  ( 175,  7800),
+    11585:  ( 150,  8800),
+    13777:  ( 125,  9800),
+    16384:  ( 100, 11000),
+}
+
+CONFIG_3D = {
+    #    L:    (N_samples, max_steps)
+    64:  ( 700,   1000),
+    128:  ( 400,   1200),
+    256:  ( 200,  1300),
+    512:  ( 100,  1400),
+    645:  (  80,  1500),
+    813:  (  65,  1600),
+    1024:  (  50,  1700),
+    1290:  (  40,  1750),
+    1625:  (  30,  1800),
+    2048:  (  25,  2000),
+}
+
 DIM_DEFAULTS = {
     2: {
         "L_cutoff": 4096,
         "p0": 0.8,
         "exponent": 3.2,
         "nu_fixed": 4.0 / 3.0,  # 1/nu = 0.75
+        "config": CONFIG_2D,
     },
     3: {
-        "L_cutoff": 256,
+        "L_cutoff": 512,
         "p0": 0.5,
         "exponent": 1.37,
         "nu_fixed": 1.0 / 1.1410,  # 1/nu = 1.1410
+        "config": CONFIG_3D,
     },
 }
+
+
+def _extract_tmax_from_entry(val):
+    if isinstance(val, (tuple, list)):
+        return int(val[1]) if val[1] is not None else None
+    return int(val) if val is not None else None
+
+
+def _filter_by_config_tmax(df: pd.DataFrame, dim=2, config: dict | None = None) -> pd.DataFrame:
+    """
+    Filtra df mantendo apenas TMAX != 0 correspondente ao max_steps configurado
+    para cada (dim, L) a partir de CONFIG_2D (dim=2) e CONFIG_3D (dim=3), ou
+    de um dicionário `config` fornecido explicitamente.
+    """
+    if df.empty or "TMAX" not in df.columns:
+        return df
+
+    tmax_vals = pd.to_numeric(df["TMAX"], errors="coerce")
+    if "L" not in df.columns:
+        return df.loc[tmax_vals.notna() & (tmax_vals != 0)].copy()
+
+    row_Ls = pd.to_numeric(df["L"], errors="coerce")
+    if "dim" in df.columns:
+        row_dims = pd.to_numeric(df["dim"], errors="coerce")
+    else:
+        default_dim = int(dim) if isinstance(dim, (int, np.integer)) else 2
+        row_dims = pd.Series(default_dim, index=df.index, dtype=float)
+
+    if config is None:
+        dim_L_to_tmax = {
+            (int(d), int(l_key)): _extract_tmax_from_entry(entry)
+            for d, d_cfg in DIM_DEFAULTS.items()
+            for l_key, entry in d_cfg["config"].items()
+        }
+        expected_tmax = pd.Series(
+            [
+                dim_L_to_tmax.get((int(d), int(l))) if pd.notna(d) and pd.notna(l) else None
+                for d, l in zip(row_dims, row_Ls)
+            ],
+            index=df.index,
+            dtype=float,
+        )
+    elif all(isinstance(v, dict) for v in config.values()) and len(config) > 0:
+        dim_L_to_tmax = {
+            (int(d), int(l_key)): _extract_tmax_from_entry(entry)
+            for d, sub_cfg in config.items()
+            for l_key, entry in sub_cfg.items()
+        }
+        expected_tmax = pd.Series(
+            [
+                dim_L_to_tmax.get((int(d), int(l))) if pd.notna(d) and pd.notna(l) else None
+                for d, l in zip(row_dims, row_Ls)
+            ],
+            index=df.index,
+            dtype=float,
+        )
+    else:
+        L_to_tmax = {
+            int(l_key): _extract_tmax_from_entry(entry)
+            for l_key, entry in config.items()
+        }
+        expected_tmax = pd.Series(
+            [L_to_tmax.get(int(l)) if pd.notna(l) else None for l in row_Ls],
+            index=df.index,
+            dtype=float,
+        )
+
+    mask = tmax_vals.notna() & (tmax_vals != 0) & expected_tmax.notna() & (tmax_vals == expected_tmax)
+    return df.loc[mask].copy()
 
 
 def build_p_inf_dataframe(
@@ -1293,7 +1398,7 @@ def build_p_inf_dataframe(
     initial_layout="alternating",
     control_rule="linear",
     rho=None,
-    exclude_tmax_zero: bool = False,
+    exclude_tmax_zero: bool = True,
     require_all_L: bool = True,
     exponent: float | None = None,
     require_all_orders: bool = True,
@@ -1302,26 +1407,29 @@ def build_p_inf_dataframe(
     fix_nu: bool = True,
     nu_fixed: float | None = None,
     return_missing: bool = False,
+    config: dict | None = None,
 ):
     """
-    Filtra df_series pelos parâmetros informados (incluindo p_mean < p_max),
+    Filtra df_series pelos parâmetros informados (incluindo p_mean < p_max e
+    TMAX = max_steps != 0 definido em CONFIG_2D para dim=2 e CONFIG_3D para dim=3),
     realiza o ajuste FSS (p*(L) = p_inf + B * L^(-1/nu)) para L >= L_cutoff e
     retorna um DataFrame organizado por type_perc, nc, order, etc., contendo
     x_c = f_T**exponent e p_inf.
 
-    Quando L_cutoff, p0, exponent ou nu_fixed são None, usa os padrões
-    associados a dim (2D: L_cutoff=4096, p0=0.8, exponent=3.2, 1/nu=0.75;
-    3D: L_cutoff=256, p0=0.5, exponent=1.37, 1/nu=1.1410).
+    Quando L_cutoff, p0, exponent, nu_fixed ou config são None, usa os padrões
+    associados a dim (2D: L_cutoff=4096, p0=0.8, exponent=3.2, 1/nu=0.75, CONFIG_2D;
+    3D: L_cutoff=512, p0=0.5, exponent=1.37, 1/nu=1.1410, CONFIG_3D), só alterando
+    esses valores quando informados explicitamente na chamada da função.
     """
     L_target = np.asarray(list(L_lst), dtype=float)
     ft_target = np.asarray(list(ft_lst), dtype=float)
 
-    if p0 is None and isinstance(dim, (int, np.integer)) and int(dim) in DIM_DEFAULTS:
-        p0 = DIM_DEFAULTS[int(dim)]["p0"]
+    df_base = _filter_by_config_tmax(df_series, dim=dim, config=config)
+    if exclude_tmax_zero and "TMAX" in df_base.columns:
+        tmax_num = pd.to_numeric(df_base["TMAX"], errors="coerce")
+        df_base = df_base.loc[tmax_num.notna() & (tmax_num != 0)]
 
-    df = filter_complete_orders(df_series, min_survival_frac=min_survival_frac) if require_all_orders else df_series.copy()
-    if exclude_tmax_zero and "TMAX" in df.columns:
-        df = df[df["TMAX"] != 0]
+    df = filter_complete_orders(df_base, min_survival_frac=min_survival_frac) if require_all_orders else df_base.copy()
 
     df = df[df["L"].isin(L_target)]
     if p_max is not None and "p_mean" in df.columns:
@@ -1353,6 +1461,21 @@ def build_p_inf_dataframe(
         else:
             df = df[df[col].isin(vals)]
 
+    if p0 is None and "p0" in df.columns and not df.empty:
+        dim_to_p0 = {int(d): float(d_cfg["p0"]) for d, d_cfg in DIM_DEFAULTS.items()}
+        if "dim" in df.columns:
+            row_dims = pd.to_numeric(df["dim"], errors="coerce")
+        else:
+            default_dim = int(dim) if isinstance(dim, (int, np.integer)) else 2
+            row_dims = pd.Series(default_dim, index=df.index, dtype=float)
+        expected_p0 = np.array(
+            [dim_to_p0.get(int(d), np.nan) if pd.notna(d) else np.nan for d in row_dims],
+            dtype=float,
+        )
+        p0_vals = df["p0"].to_numpy(dtype=float)
+        mask_p0 = np.isfinite(p0_vals) & np.isfinite(expected_p0) & np.isclose(p0_vals, expected_p0, atol=1e-9, rtol=1e-6)
+        df = df[mask_p0]
+
     group_cols = [
         col for col in [
             "type_perc", "nc", "order", "dim", "c", "p0", "P0",
@@ -1371,18 +1494,22 @@ def build_p_inf_dataframe(
         ])
         return (df_out, pd.DataFrame(missing_rows)) if return_missing else df_out
 
+    fallback_dim = int(dim) if isinstance(dim, (int, np.integer)) else 2
+
     for group_vals, df_group in df.groupby(group_cols, sort=True, dropna=False):
         if not isinstance(group_vals, tuple):
             group_vals = (group_vals,)
         group_meta = dict(zip(group_cols, group_vals))
-        g_dim = int(group_meta.get("dim", 2))
-        d_cfg = DIM_DEFAULTS.get(g_dim, DIM_DEFAULTS[2])
+        g_dim = int(group_meta.get("dim", fallback_dim))
+        if g_dim not in DIM_DEFAULTS and (L_cutoff is None or exponent is None or nu_fixed is None):
+            raise ValueError(
+                f"Dimensão dim={g_dim} não possui padrões configurados em DIM_DEFAULTS "
+                f"(disponíveis: {sorted(DIM_DEFAULTS)})."
+            )
+        d_cfg = DIM_DEFAULTS.get(g_dim, {})
         eff_L_cutoff = int(L_cutoff) if L_cutoff is not None else int(d_cfg["L_cutoff"])
         eff_exponent = float(exponent) if exponent is not None else float(d_cfg["exponent"])
         eff_nu_fixed = float(nu_fixed) if nu_fixed is not None else float(d_cfg["nu_fixed"])
-
-        if p0 is None and "p0" in group_meta and not np.isclose(float(group_meta["p0"]), float(d_cfg["p0"]), atol=1e-9, rtol=1e-6):
-            continue
 
         for ft in ft_target:
             df_sub = (

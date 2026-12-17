@@ -17,13 +17,14 @@ if [[ -z "${DYNAMIC_JOBS:-}" ]]; then
   fi
 fi
 
-DYNAMIC_RAW_DIRS="${DYNAMIC_RAW_DIRS:-raw_growth_test_dynamic tests_data}"
+DYNAMIC_RAW_DIRS="${DYNAMIC_RAW_DIRS:-tests_data}"
 DYNAMIC_FINGERPRINT_MODE="${DYNAMIC_FINGERPRINT_MODE:-stat}"
 DYNAMIC_DETECT_REPLACED_FILES="${DYNAMIC_DETECT_REPLACED_FILES:-0}"
 # Keep averaged pt/ft time series in published bundles by default. The lighter
 # profiles/scalars modes remain available through DYNAMIC_SERIES_MODE.
 DYNAMIC_SERIES_MODE="${DYNAMIC_SERIES_MODE:-full}"
 DYNAMIC_WRITE_ALL_DATA="${DYNAMIC_WRITE_ALL_DATA:-1}"
+DYNAMIC_REBUILD_ALL_DATA="${DYNAMIC_REBUILD_ALL_DATA:-1}"
 DYNAMIC_MIGRATE_PUBLISHED="${DYNAMIC_MIGRATE_PUBLISHED:-0}"
 DYNAMIC_MIGRATE_CONTROL_RULES="${DYNAMIC_MIGRATE_CONTROL_RULES:-1}"
 DYNAMIC_MIGRATE_TMAX="${DYNAMIC_MIGRATE_TMAX:-1}"
@@ -93,7 +94,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --rebuild-all-data)
-      PASSTHROUGH_ARGS+=(--rebuild-all-data)
+      DYNAMIC_REBUILD_ALL_DATA=1
+      shift
+      ;;
+    --no-rebuild-all-data|--incremental)
+      DYNAMIC_REBUILD_ALL_DATA=0
       shift
       ;;
     --height-min-count)
@@ -136,10 +141,11 @@ while [[ $# -gt 0 ]]; do
       echo "  --sop-root PATH         SOP data root directory (default: SOP_data)"
       echo "  --published-dir DIR     Published output folder relative to sop-root (default: published_dynamic)"
       echo "  --manifests-dir DIR     Manifests directory relative to sop-root (default: manifests_dynamic)"
-      echo "  --raw-dir DIR           Raw data directory (default: raw_growth_test_dynamic tests_data)"
+      echo "  --raw-dir DIR           Raw data directory (default: tests_data)"
       echo "  --raw-dirs DIRS...      One or more raw data directories"
       echo "  -j, --jobs N            Number of worker processes for dynamic processing (default: auto, up to 10)"
-      echo "  --rebuild-all-data      Force rebuilding all_data/all_colors from published bundles"
+      echo "  --rebuild-all-data      Force rebuilding all_data/all_colors from published bundles (default)"
+      echo "  --no-rebuild-all-data   Use incremental .dat updates instead of rebuilding from all published bundles"
       echo "  --skip-dynamic          Skip dynamic growth JSON processing"
       echo "  --skip-height           Skip both height timeseries steps (default)"
       echo "  --with-height           Enable height processing alongside dynamic JSON"
@@ -233,6 +239,10 @@ if [[ "${DYNAMIC_WRITE_ALL_DATA}" == "0" || "${DYNAMIC_WRITE_ALL_DATA}" == "fals
   EXTRA_ARGS+=(--skip-all-data)
 else
   EXTRA_ARGS+=(--write-all-data)
+fi
+
+if [[ "${DYNAMIC_REBUILD_ALL_DATA}" == "1" || "${DYNAMIC_REBUILD_ALL_DATA}" == "true" ]]; then
+  EXTRA_ARGS+=(--rebuild-all-data)
 fi
 
 if [[ "${DYNAMIC_MIGRATE_PUBLISHED}" == "0" || "${DYNAMIC_MIGRATE_PUBLISHED}" == "false" ]]; then

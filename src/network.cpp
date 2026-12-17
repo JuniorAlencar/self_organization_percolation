@@ -2195,6 +2195,12 @@ struct PackedBitset {
     }
 };
 
+struct SlabBondCell {
+    std::uint8_t state = 0u; // 0 = -1 (gray), 1 = 0 (blocked), 2..127 = active_val + 1
+    std::uint8_t flags = 0u; // bits 0..2: tested (+x,+y,+h); bits 3..5: open (+x,+y,+h); bits 6..7: cand tier
+};
+static_assert(sizeof(SlabBondCell) == 2, "SlabBondCell must be 2 bytes");
+
 struct SlidingSlabGrid {
     int dim = 2;
     int L = 1;
@@ -2203,9 +2209,17 @@ struct SlidingSlabGrid {
     std::size_t layer_sites = 1;
     int min_retained_h = 0;
 
+    static constexpr std::uint8_t NODE_TIER_BIT = 0x80u;
+    static constexpr std::uint8_t NODE_TIER_1   = 0x80u;
+    static constexpr std::uint8_t NODE_TIER_2   = 0x81u;
+
+    static constexpr std::uint8_t BOND_TIER_MASK = 0xC0u;
+    static constexpr std::uint8_t BOND_TIER_1    = 0x40u;
+    static constexpr std::uint8_t BOND_TIER_2    = 0x80u;
+
     struct Layer {
-        std::vector<std::int8_t> state;
-        std::vector<std::uint8_t> bonds;
+        std::vector<std::uint8_t> node_state;   // used when is_node == true (1 byte/site)
+        std::vector<SlabBondCell> bond_cells;   // used when is_node == false (2 bytes/site)
     };
     std::deque<Layer> layers;
 
@@ -2217,6 +2231,16 @@ struct SlidingSlabGrid {
           layer_sites(static_cast<std::size_t>(L_) *
                       static_cast<std::size_t>(dim_ == 2 ? 1 : L_)),
           min_retained_h(0) {}
+
+    static inline int decode_state_u8(const std::uint8_t raw) {
+        if (raw == 0u || (raw & NODE_TIER_BIT) != 0u) return -1;
+        return static_cast<int>(raw) - 1;
+    }
+
+    static inline std::uint8_t encode_state_u8(const int value) {
+        if (value < 0) return 0u;
+        return static_cast<std::uint8_t>(value + 1);
+    }
 
     inline std::size_t lat_index(const int x, const int y_lat = 0) const {
         return static_cast<std::size_t>(y_lat) * static_cast<std::size_t>(L) +
@@ -2248,21 +2272,63 @@ struct SlidingSlabGrid {
         return static_cast<int>(key / static_cast<std::int64_t>(layer_sites));
     }
 
-    static inline std::uint64_t pack_bond_ref(const int owner_h,
-                                              const std::size_t owner_lat,
-                                              const int dir) {
-        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(owner_h)) << 34) |
-               ((static_cast<std::uint64_t>(owner_lat) & 0xffffffffULL) << 2) |
-               static_cast<std::uint64_t>(dir & 3);
+    inline void ensure_layer(const int h) {
+        if (h < min_retained_h) return;
+        const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
+        if (rel >= layers.size()) {
+            layers.resize(rel + 1u);
+        }
+        Layer& lyr = layers[rel];
+        if (is_node) {
+            if (lyr.node_state.empty()) {
+                lyr.node_state.assign(layer_sites, 0u);
+            }
+        } else {
+            if (lyr.bond_cells.empty()) {
+                lyr.bond_cells.assign(layer_sites, SlabBondCell{0u, 0u});
+            }
+        }
     }
 
-    static inline void unpack_bond_ref(const std::uint64_t ref,
-                                       int& owner_h,
-                                       std::size_t& owner_lat,
-                                       int& dir) {
-        dir = static_cast<int>(ref & 3ULL);
-        owner_lat = static_cast<std::size_t>((ref >> 2) & 0xffffffffULL);
-        owner_h = static_cast<int>(ref >> 34);
+    inline void ensure_range(const int h_lo, const int h_hi) {
+        const int start_h = std::max(min_retained_h, h_lo);
+        if (h_hi < start_h) return;
+        const std::size_t need = static_cast<std::size_t>(h_hi - min_retained_h) + 1u;
+        if (need > layers.size()) {
+            layers.resize(need);
+        }
+        for (int h = start_h; h <= h_hi; ++h) {
+            Layer& lyr = layers[static_cast<std::size_t>(h - min_retained_h)];
+            if (is_node) {
+                if (lyr.node_state.empty()) lyr.node_state.assign(layer_sites, 0u);
+            } else {
+                if (lyr.bond_cells.empty()) lyr.bond_cells.assign(layer_sites, SlabBondCell{0u, 0u});
+            }
+        }
+    }
+
+    inline std::uint8_t* node_layer_ptr(const int h) {
+        return layers[static_cast<std::size_t>(h - min_retained_h)].node_state.data();
+    }
+
+    inline const std::uint8_t* node_layer_ptr_const(const int h) const {
+        if (h < min_retained_h) return nullptr;
+        const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
+        if (rel >= layers.size()) return nullptr;
+        const auto& v = layers[rel].node_state;
+        return v.empty() ? nullptr : v.data();
+    }
+
+    inline SlabBondCell* bond_layer_ptr(const int h) {
+        return layers[static_cast<std::size_t>(h - min_retained_h)].bond_cells.data();
+    }
+
+    inline const SlabBondCell* bond_layer_ptr_const(const int h) const {
+        if (h < min_retained_h) return nullptr;
+        const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
+        if (rel >= layers.size()) return nullptr;
+        const auto& v = layers[rel].bond_cells;
+        return v.empty() ? nullptr : v.data();
     }
 
     inline int get_site(const int h, const std::size_t lat) const {
@@ -2270,8 +2336,12 @@ struct SlidingSlabGrid {
         const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
         if (rel >= layers.size()) return -1;
         const Layer& lyr = layers[rel];
-        if (lyr.state.empty()) return -1;
-        return static_cast<int>(lyr.state[lat]);
+        if (is_node) {
+            if (lyr.node_state.empty()) return -1;
+            return decode_state_u8(lyr.node_state[lat]);
+        }
+        if (lyr.bond_cells.empty()) return -1;
+        return decode_state_u8(lyr.bond_cells[lat].state);
     }
 
     inline int get_site_key(const std::int64_t key) const {
@@ -2284,15 +2354,13 @@ struct SlidingSlabGrid {
 
     inline void set_site(const int h, const std::size_t lat, const int value) {
         if (h < min_retained_h) return;
-        const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
-        if (rel >= layers.size()) {
-            layers.resize(rel + 1u);
+        ensure_layer(h);
+        Layer& lyr = layers[static_cast<std::size_t>(h - min_retained_h)];
+        if (is_node) {
+            lyr.node_state[lat] = encode_state_u8(value);
+        } else {
+            lyr.bond_cells[lat].state = encode_state_u8(value);
         }
-        Layer& lyr = layers[rel];
-        if (lyr.state.empty()) {
-            lyr.state.assign(layer_sites, static_cast<std::int8_t>(-1));
-        }
-        lyr.state[lat] = static_cast<std::int8_t>(value);
     }
 
     inline void set_site_key(const std::int64_t key, const int value) {
@@ -2303,48 +2371,13 @@ struct SlidingSlabGrid {
         set_site(h, lat, value);
     }
 
-    inline bool mark_tested_bond_packed(const std::uint64_t ref) {
-        if (is_node) return true;
-        int owner_h = 0, dir = 0;
-        std::size_t owner_lat = 0;
-        unpack_bond_ref(ref, owner_h, owner_lat, dir);
-        if (owner_h < min_retained_h) return false;
-        const std::size_t rel = static_cast<std::size_t>(owner_h - min_retained_h);
-        if (rel >= layers.size()) {
-            layers.resize(rel + 1u);
-        }
-        Layer& lyr = layers[rel];
-        if (lyr.bonds.empty()) {
-            lyr.bonds.assign(layer_sites, 0u);
-        }
-        const std::uint8_t bit = static_cast<std::uint8_t>(1u << dir);
-        std::uint8_t& cell = lyr.bonds[owner_lat];
-        if ((cell & bit) != 0u) return false;
-        cell |= bit;
-        return true;
-    }
-
-    inline void set_open_bond_packed(const std::uint64_t ref) {
-        if (is_node) return;
-        int owner_h = 0, dir = 0;
-        std::size_t owner_lat = 0;
-        unpack_bond_ref(ref, owner_h, owner_lat, dir);
-        if (owner_h < min_retained_h) return;
-        const std::size_t rel = static_cast<std::size_t>(owner_h - min_retained_h);
-        if (rel >= layers.size()) {
-            layers.resize(rel + 1u);
-        }
-        Layer& lyr = layers[rel];
-        if (lyr.bonds.empty()) {
-            lyr.bonds.assign(layer_sites, 0u);
-        }
-        lyr.bonds[owner_lat] |= static_cast<std::uint8_t>(1u << (dir + 3));
-    }
-
     inline void set_open_bond_dir(const int owner_h,
                                   const std::size_t owner_lat,
                                   const int dir) {
-        set_open_bond_packed(pack_bond_ref(owner_h, owner_lat, dir));
+        if (is_node || owner_h < min_retained_h) return;
+        ensure_layer(owner_h);
+        layers[static_cast<std::size_t>(owner_h - min_retained_h)].bond_cells[owner_lat].flags |=
+            static_cast<std::uint8_t>(1u << (dir + 3));
     }
 
     inline bool is_open_bond(const int owner_h,
@@ -2354,8 +2387,8 @@ struct SlidingSlabGrid {
         const std::size_t rel = static_cast<std::size_t>(owner_h - min_retained_h);
         if (rel >= layers.size()) return false;
         const Layer& lyr = layers[rel];
-        if (lyr.bonds.empty()) return false;
-        return (lyr.bonds[owner_lat] & static_cast<std::uint8_t>(1u << (dir + 3))) != 0u;
+        if (lyr.bond_cells.empty()) return false;
+        return (lyr.bond_cells[owner_lat].flags & static_cast<std::uint8_t>(1u << (dir + 3))) != 0u;
     }
 
     void discard_below(const int target_min_h, const bool trim_heap = false) {
@@ -2377,6 +2410,186 @@ struct SlidingSlabGrid {
         (void)trim_heap;
         (void)freed_any;
 #endif
+    }
+};
+
+// Row-aligned 1-bit-per-site bitset for ultra-fast word-level exterior flood-fill
+// and 64-site-at-a-time POPCOUNT site-based hull / full-boundary evaluation.
+struct RowAlignedBitset {
+    int L = 1;
+    int SY_lat = 1;
+    int h_count = 1;
+    std::size_t words_per_row = 1;
+    std::size_t words_per_layer = 1;
+    std::uint64_t last_row_mask = ~0ULL;
+    int last_row_top_bit = 63;
+    std::vector<std::uint64_t> words;
+
+    RowAlignedBitset(const int L_, const int SY_lat_, const int h_count_)
+        : L(L_),
+          SY_lat(SY_lat_),
+          h_count(h_count_),
+          words_per_row(static_cast<std::size_t>((L_ + 63) >> 6)),
+          words_per_layer(static_cast<std::size_t>(SY_lat_) * words_per_row),
+          last_row_mask(((L_ & 63) == 0) ? ~0ULL : ((1ULL << (L_ & 63)) - 1ULL)),
+          last_row_top_bit((L_ - 1) & 63),
+          words(static_cast<std::size_t>(h_count_) * words_per_layer, 0ULL) {}
+
+    inline void clear() {
+        std::fill(words.begin(), words.end(), 0ULL);
+    }
+
+    inline std::size_t word_index(const int h_local, const int y_lat, const int x) const {
+        return static_cast<std::size_t>(h_local) * words_per_layer +
+               static_cast<std::size_t>(y_lat) * words_per_row +
+               static_cast<std::size_t>(x >> 6);
+    }
+
+    inline bool test_xyz(const int h_local, const int y_lat, const int x) const {
+        return ((words[word_index(h_local, y_lat, x)] >> (x & 63)) & 1ULL) != 0ULL;
+    }
+
+    inline void set_xyz(const int h_local, const int y_lat, const int x) {
+        words[word_index(h_local, y_lat, x)] |= (1ULL << (x & 63));
+    }
+
+    inline bool test_and_set_xyz(const int h_local, const int y_lat, const int x) {
+        std::uint64_t& w = words[word_index(h_local, y_lat, x)];
+        const std::uint64_t m = (1ULL << (x & 63));
+        if ((w & m) != 0ULL) return false;
+        w |= m;
+        return true;
+    }
+};
+
+// Lightweight open-addressed overflow table ONLY for frontier targets receiving
+// >= 2 candidates in the same step (< 5% of targets); single-candidate targets
+// (~95%) bypass hashing completely via inline cell tier bits.
+struct SlabOverflowCandTable {
+    struct FirstEntry {
+        std::int32_t h;
+        std::uint16_t x;
+        std::uint16_t y;
+        std::uint8_t color0;
+        std::uint8_t dir0;
+    };
+    struct ExtraEntry {
+        std::array<std::uint8_t, 5> colors{};
+        std::array<std::uint8_t, 5> dirs{};
+        std::uint8_t count = 0u;
+    };
+    struct Bucket {
+        std::uint64_t key = std::numeric_limits<std::uint64_t>::max();
+        std::uint32_t val = 0u;
+    };
+
+    std::vector<FirstEntry> first_entries;
+    std::vector<ExtraEntry> extra_pool;
+    std::vector<Bucket> buckets;
+    std::vector<std::uint32_t> touched_buckets;
+    std::uint32_t mask = 0u;
+
+    static inline std::uint64_t pack_key(const int h, const std::uint16_t x, const std::uint16_t y) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(h)) << 32) |
+               (static_cast<std::uint64_t>(y) << 16) |
+               static_cast<std::uint64_t>(x);
+    }
+
+    void reserve(const std::size_t expected_frontier) {
+        first_entries.reserve(expected_frontier);
+        const std::size_t expected_multi = std::max<std::size_t>(128u, expected_frontier / 12u);
+        extra_pool.reserve(expected_multi);
+        std::size_t cap = 256u;
+        while (cap < expected_multi * 2u) cap <<= 1;
+        if (cap > buckets.size()) {
+            buckets.assign(cap, Bucket{});
+            mask = static_cast<std::uint32_t>(cap - 1u);
+            touched_buckets.reserve(expected_multi);
+        }
+    }
+
+    void rehash(const std::size_t new_cap) {
+        std::vector<Bucket> old = std::move(buckets);
+        std::vector<std::uint32_t> old_touched = std::move(touched_buckets);
+        buckets.assign(new_cap, Bucket{});
+        mask = static_cast<std::uint32_t>(new_cap - 1u);
+        touched_buckets.clear();
+        touched_buckets.reserve(old_touched.size() * 2u);
+        constexpr std::uint64_t empty_key = std::numeric_limits<std::uint64_t>::max();
+        for (const std::uint32_t idx : old_touched) {
+            const std::uint64_t k = old[idx].key;
+            if (k == empty_key) continue;
+            std::uint32_t slot = static_cast<std::uint32_t>((k * 11400714819323198485ULL) >> 32) & mask;
+            while (buckets[slot].key != empty_key) {
+                slot = (slot + 1u) & mask;
+            }
+            buckets[slot].key = k;
+            buckets[slot].val = old[idx].val;
+            touched_buckets.push_back(slot);
+        }
+    }
+
+    inline void add_extra(const int h,
+                          const std::uint16_t x,
+                          const std::uint16_t y,
+                          const std::uint8_t color_idx,
+                          const std::uint8_t dir_code,
+                          const bool is_first_extra) {
+        constexpr std::uint64_t empty_key = std::numeric_limits<std::uint64_t>::max();
+        const std::uint64_t k = pack_key(h, x, y);
+        if (is_first_extra) {
+            if (mask == 0u || (touched_buckets.size() * 2u >= mask)) {
+                rehash(buckets.empty() ? 512u : buckets.size() * 2u);
+            }
+            const std::uint32_t pool_idx = static_cast<std::uint32_t>(extra_pool.size());
+            ExtraEntry ee;
+            ee.colors[0] = color_idx;
+            ee.dirs[0] = dir_code;
+            ee.count = 1u;
+            extra_pool.push_back(ee);
+
+            std::uint32_t slot = static_cast<std::uint32_t>((k * 11400714819323198485ULL) >> 32) & mask;
+            while (buckets[slot].key != empty_key && buckets[slot].key != k) {
+                slot = (slot + 1u) & mask;
+            }
+            if (buckets[slot].key == empty_key) {
+                buckets[slot].key = k;
+                touched_buckets.push_back(slot);
+            }
+            buckets[slot].val = pool_idx;
+            return;
+        }
+        std::uint32_t slot = static_cast<std::uint32_t>((k * 11400714819323198485ULL) >> 32) & mask;
+        while (buckets[slot].key != k) {
+            slot = (slot + 1u) & mask;
+        }
+        ExtraEntry& ee = extra_pool[buckets[slot].val];
+        if (ee.count < 5u) {
+            ee.colors[ee.count] = color_idx;
+            ee.dirs[ee.count] = dir_code;
+            ++ee.count;
+        }
+    }
+
+    inline const ExtraEntry& find_extra(const int h,
+                                        const std::uint16_t x,
+                                        const std::uint16_t y) const {
+        const std::uint64_t k = pack_key(h, x, y);
+        std::uint32_t slot = static_cast<std::uint32_t>((k * 11400714819323198485ULL) >> 32) & mask;
+        while (buckets[slot].key != k) {
+            slot = (slot + 1u) & mask;
+        }
+        return extra_pool[buckets[slot].val];
+    }
+
+    inline void clear() {
+        first_entries.clear();
+        extra_pool.clear();
+        constexpr std::uint64_t empty_key = std::numeric_limits<std::uint64_t>::max();
+        for (const std::uint32_t slot : touched_buckets) {
+            buckets[slot].key = empty_key;
+        }
+        touched_buckets.clear();
     }
 };
 
@@ -2421,9 +2634,10 @@ void sort_spanning_clusters(FractalCountsSample& sample)
 // Computes stabilized slab metrics on [bottom, top] (where top = bottom + L - 1):
 // - Box counting, yardstick sphere covering, and chemical distance origins are OFF for all sizes.
 // - Monochromatic spanning clusters (touching both bottom and top, strictly separated by species)
-//   are detected for all lattice sizes L in 2D and 3D using 1-bit-per-site packed bitsets.
+//   are detected for all lattice sizes L in 2D and 3D using row-aligned 1-bit-per-site bitsets.
 // - Computes: largest spanning cluster size, other spanning cluster sizes (if any),
-//   accessible exterior perimeter (Hull total), and shortest path of the spanning cluster(s).
+//   accessible exterior hull site count (Hull sites), full boundary site count,
+//   and shortest path of the spanning cluster(s).
 SlabFractionResult compute_slab_stabilized(
     const SlidingSlabGrid& grid,
     const int num_colors,
@@ -2441,6 +2655,7 @@ SlabFractionResult compute_slab_stabilized(
 
     const int dim = grid.dim;
     const int L = grid.L;
+    const int SY_lat = grid.SY_lat;
     const bool is_node = grid.is_node;
     const int h_count = top - bottom + 1;
     const std::size_t layer_sites = grid.layer_sites;
@@ -2455,6 +2670,44 @@ SlabFractionResult compute_slab_stabilized(
         : (2LL * lateral_area * static_cast<long long>(h_count) +
            lateral_area * static_cast<long long>(std::max(0, h_count - 1)));
 
+    // Pre-cache raw layer pointers once (eliminates std::deque indirection in all loops).
+    std::vector<const std::uint8_t*> node_ptrs;
+    std::vector<const SlabBondCell*> bond_ptrs;
+    if (is_node) {
+        node_ptrs.resize(static_cast<std::size_t>(h_count), nullptr);
+        for (int hl = 0; hl < h_count; ++hl) {
+            node_ptrs[static_cast<std::size_t>(hl)] = grid.node_layer_ptr_const(bottom + hl);
+        }
+    } else {
+        bond_ptrs.resize(static_cast<std::size_t>(h_count), nullptr);
+        for (int hl = 0; hl < h_count; ++hl) {
+            bond_ptrs[static_cast<std::size_t>(hl)] = grid.bond_layer_ptr_const(bottom + hl);
+        }
+    }
+
+    auto state_code_at = [&](const int hl, const std::size_t lat) -> std::uint8_t {
+        if (is_node) {
+            const std::uint8_t* ptr = node_ptrs[static_cast<std::size_t>(hl)];
+            if (!ptr) return 0u;
+            const std::uint8_t r = ptr[lat];
+            return ((r & SlidingSlabGrid::NODE_TIER_BIT) != 0u) ? 0u : r;
+        }
+        const SlabBondCell* ptr = bond_ptrs[static_cast<std::size_t>(hl)];
+        return ptr ? ptr[lat].state : 0u;
+    };
+
+    auto open_bond_at = [&](const int hl, const std::size_t lat, const int dir) -> bool {
+        const SlabBondCell* ptr = bond_ptrs[static_cast<std::size_t>(hl)];
+        return ptr != nullptr &&
+               ((ptr[lat].flags & static_cast<std::uint8_t>(1u << (dir + 3))) != 0u);
+    };
+
+    // Map encoded state_code (>= 2) -> species index (0..num_colors-1).
+    auto code_to_color = [&](const std::uint8_t code) -> int {
+        if (code < 2u) return -1;
+        return (num_colors == 1) ? (code == 2u ? 0 : -1) : (static_cast<int>(code) - 3);
+    };
+
     long long occupied_sites = 0;
     long long open_bonds_in_slab = 0;
     long long interspecies_contact_bonds = 0;
@@ -2462,35 +2715,47 @@ SlabFractionResult compute_slab_stabilized(
     std::vector<long long> occ_by_sp(static_cast<std::size_t>(num_colors), 0);
     std::vector<long long> bonds_by_sp(static_cast<std::size_t>(num_colors), 0);
 
-    for (int h = bottom; h <= top; ++h) {
+    for (int hl = 0; hl < h_count; ++hl) {
+        if (is_node && !node_ptrs[static_cast<std::size_t>(hl)]) continue;
+        if (!is_node && !bond_ptrs[static_cast<std::size_t>(hl)]) continue;
+        const bool has_hp = (hl + 1 < h_count);
+        const bool has_hm = (hl > 0);
+
         std::size_t lat = 0;
-        for (int y_lat = 0; y_lat < grid.SY_lat; ++y_lat) {
+        for (int y_lat = 0; y_lat < SY_lat; ++y_lat) {
+            const std::size_t row_off = static_cast<std::size_t>(y_lat) * static_cast<std::size_t>(L);
+            const std::size_t row_yp = (dim == 3)
+                ? static_cast<std::size_t>((y_lat + 1 == L) ? 0 : (y_lat + 1)) * static_cast<std::size_t>(L)
+                : 0u;
+            const std::size_t row_ym = (dim == 3)
+                ? static_cast<std::size_t>((y_lat == 0) ? (L - 1) : (y_lat - 1)) * static_cast<std::size_t>(L)
+                : 0u;
             for (int x = 0; x < L; ++x, ++lat) {
-                const int val = grid.get_site(h, lat);
-                if (val <= 0) continue;
+                const std::uint8_t code = state_code_at(hl, lat);
+                if (code < 2u) continue;
                 ++occupied_sites;
-                const int c = value_to_color_index(num_colors, val);
+                const int c = code_to_color(code);
                 if (c >= 0 && c < num_colors) {
                     ++occ_by_sp[static_cast<std::size_t>(c)];
                 }
                 if (!is_node || num_colors > 1) {
-                    const std::size_t lat_xp = grid.lat_index((x + 1 == L) ? 0 : (x + 1), y_lat);
-                    const int v_xp = grid.get_site(h, lat_xp);
-                    if (!is_node && grid.is_open_bond(h, lat, 0) && v_xp == val) {
+                    const std::size_t lat_xp = row_off + static_cast<std::size_t>((x + 1 == L) ? 0 : (x + 1));
+                    const std::uint8_t c_xp = state_code_at(hl, lat_xp);
+                    if (!is_node && open_bond_at(hl, lat, 0) && c_xp == code) {
                         ++open_bonds_in_slab;
                         if (c >= 0 && c < num_colors) ++bonds_by_sp[static_cast<std::size_t>(c)];
                     }
-                    int v_yp = -1;
+                    std::uint8_t c_yp = 0u;
                     if (dim == 3) {
-                        const std::size_t lat_yp = grid.lat_index(x, (y_lat + 1 == L) ? 0 : (y_lat + 1));
-                        v_yp = grid.get_site(h, lat_yp);
-                        if (!is_node && grid.is_open_bond(h, lat, 1) && v_yp == val) {
+                        const std::size_t lat_yp = row_yp + static_cast<std::size_t>(x);
+                        c_yp = state_code_at(hl, lat_yp);
+                        if (!is_node && open_bond_at(hl, lat, 1) && c_yp == code) {
                             ++open_bonds_in_slab;
                             if (c >= 0 && c < num_colors) ++bonds_by_sp[static_cast<std::size_t>(c)];
                         }
                     }
-                    const int v_hp = (h < top) ? grid.get_site(h + 1, lat) : -1;
-                    if (!is_node && h < top && grid.is_open_bond(h, lat, 2) && v_hp == val) {
+                    const std::uint8_t c_hp = has_hp ? state_code_at(hl + 1, lat) : 0u;
+                    if (!is_node && has_hp && open_bond_at(hl, lat, 2) && c_hp == code) {
                         ++open_bonds_in_slab;
                         if (c >= 0 && c < num_colors) ++bonds_by_sp[static_cast<std::size_t>(c)];
                     }
@@ -2498,28 +2763,29 @@ SlabFractionResult compute_slab_stabilized(
                     if (num_colors > 1) {
                         bool touches_other_sp = false;
                         if (L > 1) {
-                            if (v_xp > 0 && v_xp != val) {
+                            if (c_xp >= 2u && c_xp != code) {
                                 ++interspecies_contact_bonds;
                                 touches_other_sp = true;
                             }
-                            const int v_xm = grid.get_site(h, grid.lat_index((x == 0) ? (L - 1) : (x - 1), y_lat));
-                            if (v_xm > 0 && v_xm != val) touches_other_sp = true;
+                            const std::uint8_t c_xm = state_code_at(
+                                hl, row_off + static_cast<std::size_t>((x == 0) ? (L - 1) : (x - 1)));
+                            if (c_xm >= 2u && c_xm != code) touches_other_sp = true;
                             if (dim == 3) {
-                                if (v_yp > 0 && v_yp != val) {
+                                if (c_yp >= 2u && c_yp != code) {
                                     ++interspecies_contact_bonds;
                                     touches_other_sp = true;
                                 }
-                                const int v_ym = grid.get_site(h, grid.lat_index(x, (y_lat == 0) ? (L - 1) : (y_lat - 1)));
-                                if (v_ym > 0 && v_ym != val) touches_other_sp = true;
+                                const std::uint8_t c_ym = state_code_at(hl, row_ym + static_cast<std::size_t>(x));
+                                if (c_ym >= 2u && c_ym != code) touches_other_sp = true;
                             }
                         }
-                        if (h < top && v_hp > 0 && v_hp != val) {
+                        if (has_hp && c_hp >= 2u && c_hp != code) {
                             ++interspecies_contact_bonds;
                             touches_other_sp = true;
                         }
-                        if (h > bottom) {
-                            const int v_hm = grid.get_site(h - 1, lat);
-                            if (v_hm > 0 && v_hm != val) touches_other_sp = true;
+                        if (has_hm) {
+                            const std::uint8_t c_hm = state_code_at(hl - 1, lat);
+                            if (c_hm >= 2u && c_hm != code) touches_other_sp = true;
                         }
                         if (touches_other_sp) {
                             ++interspecies_contact_sites;
@@ -2550,493 +2816,650 @@ SlabFractionResult compute_slab_stabilized(
             : 0.0;
     }
 
-    auto for_each_connected_neighbor = [&](const std::uint64_t u_local,
-                                           const int target_val,
-                                           auto&& fn) {
-        const int h_local = static_cast<int>(u_local / layer_sites);
-        const std::size_t lat = static_cast<std::size_t>(u_local % layer_sites);
-        const int h = bottom + h_local;
-        int x = 0, y_lat = 0;
-        grid.decode_lat(lat, x, y_lat);
-        const std::uint64_t layer_base = static_cast<std::uint64_t>(h_local) * layer_sites;
+    // Zero-division coordinate packer:
+    // - dim==2 (L<=65535): uint32_t (h << 16) | x
+    // - dim==3 && L<=1024: uint32_t (h << 20) | (y << 10) | x
+    // - dim==3 && L>1024:  uint64_t (h << 32) | (y << 16) | x
+    const bool use_u32_coords = (dim == 2 && L <= 65535 && h_count <= 65535) ||
+                                (dim == 3 && L <= 1024 && h_count <= 4095);
+    const bool is_3d = (dim == 3);
 
-        // -x
-        {
-            const int nx = (x == 0) ? (L - 1) : (x - 1);
-            const std::size_t nlat = grid.lat_index(nx, y_lat);
-            if (grid.get_site(h, nlat) == target_val &&
-                (is_node || grid.is_open_bond(h, nlat, 0))) {
-                fn(layer_base + nlat, h_local);
+    auto run_topology_with_coord_type = [&](auto coord_tag) {
+        using CoordT = decltype(coord_tag);
+
+        auto pack_coord = [&](const int hl, const int yl, const int x) -> CoordT {
+            if constexpr (sizeof(CoordT) == 4) {
+                if (!is_3d) {
+                    return static_cast<CoordT>((static_cast<std::uint32_t>(hl) << 16) |
+                                               static_cast<std::uint32_t>(x));
+                }
+                return static_cast<CoordT>((static_cast<std::uint32_t>(hl) << 20) |
+                                           (static_cast<std::uint32_t>(yl) << 10) |
+                                           static_cast<std::uint32_t>(x));
+            } else {
+                return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(hl)) << 32) |
+                       (static_cast<std::uint64_t>(static_cast<std::uint32_t>(yl)) << 16) |
+                       static_cast<std::uint64_t>(static_cast<std::uint32_t>(x));
             }
-        }
-        // +x
-        if (L > 1) {
-            const int nx = (x + 1 == L) ? 0 : (x + 1);
-            const std::size_t nlat = grid.lat_index(nx, y_lat);
-            if (grid.get_site(h, nlat) == target_val &&
-                (is_node || grid.is_open_bond(h, lat, 0))) {
-                fn(layer_base + nlat, h_local);
+        };
+
+        auto unpack_coord = [&](const CoordT u, int& hl, int& yl, int& x) {
+            if constexpr (sizeof(CoordT) == 4) {
+                if (!is_3d) {
+                    x = static_cast<int>(u & 0xFFFFu);
+                    yl = 0;
+                    hl = static_cast<int>(u >> 16);
+                } else {
+                    x = static_cast<int>(u & 0x3FFu);
+                    yl = static_cast<int>((u >> 10) & 0x3FFu);
+                    hl = static_cast<int>(u >> 20);
+                }
+            } else {
+                x = static_cast<int>(u & 0xFFFFULL);
+                yl = static_cast<int>((u >> 16) & 0xFFFFULL);
+                hl = static_cast<int>(u >> 32);
             }
-        }
-        if (dim == 3) {
-            // -y
+        };
+
+        auto for_each_connected_neighbor = [&](const int hl,
+                                               const int yl,
+                                               const int x,
+                                               const std::uint8_t target_code,
+                                               auto&& fn) {
+            const std::size_t row_off = static_cast<std::size_t>(yl) * static_cast<std::size_t>(L);
+            const std::size_t lat = row_off + static_cast<std::size_t>(x);
+
+            // -x
             {
-                const int ny = (y_lat == 0) ? (L - 1) : (y_lat - 1);
-                const std::size_t nlat = grid.lat_index(x, ny);
-                if (grid.get_site(h, nlat) == target_val &&
-                    (is_node || grid.is_open_bond(h, nlat, 1))) {
-                    fn(layer_base + nlat, h_local);
+                const int nx = (x == 0) ? (L - 1) : (x - 1);
+                const std::size_t nlat = row_off + static_cast<std::size_t>(nx);
+                if (state_code_at(hl, nlat) == target_code &&
+                    (is_node || open_bond_at(hl, nlat, 0))) {
+                    fn(hl, yl, nx);
                 }
             }
-            // +y
+            // +x
             if (L > 1) {
-                const int ny = (y_lat + 1 == L) ? 0 : (y_lat + 1);
-                const std::size_t nlat = grid.lat_index(x, ny);
-                if (grid.get_site(h, nlat) == target_val &&
-                    (is_node || grid.is_open_bond(h, lat, 1))) {
-                    fn(layer_base + nlat, h_local);
+                const int nx = (x + 1 == L) ? 0 : (x + 1);
+                const std::size_t nlat = row_off + static_cast<std::size_t>(nx);
+                if (state_code_at(hl, nlat) == target_code &&
+                    (is_node || open_bond_at(hl, lat, 0))) {
+                    fn(hl, yl, nx);
+                }
+            }
+            if (is_3d) {
+                // -y
+                {
+                    const int ny = (yl == 0) ? (L - 1) : (yl - 1);
+                    const std::size_t nlat = static_cast<std::size_t>(ny) * static_cast<std::size_t>(L) +
+                                             static_cast<std::size_t>(x);
+                    if (state_code_at(hl, nlat) == target_code &&
+                        (is_node || open_bond_at(hl, nlat, 1))) {
+                        fn(hl, ny, x);
+                    }
+                }
+                // +y
+                if (L > 1) {
+                    const int ny = (yl + 1 == L) ? 0 : (yl + 1);
+                    const std::size_t nlat = static_cast<std::size_t>(ny) * static_cast<std::size_t>(L) +
+                                             static_cast<std::size_t>(x);
+                    if (state_code_at(hl, nlat) == target_code &&
+                        (is_node || open_bond_at(hl, lat, 1))) {
+                        fn(hl, ny, x);
+                    }
+                }
+            }
+            // -h
+            if (hl > 0) {
+                if (state_code_at(hl - 1, lat) == target_code &&
+                    (is_node || open_bond_at(hl - 1, lat, 2))) {
+                    fn(hl - 1, yl, x);
+                }
+            }
+            // +h
+            if (hl + 1 < h_count) {
+                if (state_code_at(hl + 1, lat) == target_code &&
+                    (is_node || open_bond_at(hl, lat, 2))) {
+                    fn(hl + 1, yl, x);
+                }
+            }
+        };
+
+        struct SpanningCandidate {
+            std::uint64_t seed_local = 0;
+            std::uint8_t state_code = 0;
+            int species = 1;
+            long long num_sites = 0;
+            long long num_bonds = 0;
+            std::vector<CoordT> bottom_sources;
+        };
+
+        RowAlignedBitset bits_a(L, SY_lat, h_count);
+        std::vector<CoordT> curr_wave;
+        std::vector<CoordT> next_wave;
+        curr_wave.reserve(std::min<std::size_t>(layer_sites, 1024u * 1024u));
+        next_wave.reserve(std::min<std::size_t>(layer_sites, 1024u * 1024u));
+
+        std::vector<SpanningCandidate> spanning_candidates;
+        std::vector<CoordT> temp_bottom_sources;
+
+        // Every spanning cluster must touch z = bottom (h_local = 0).
+        // Seeding exclusively on z = bottom discovers 100% of spanning clusters
+        // across all species while collecting each cluster's bottom_sources in the same pass.
+        if ((is_node && node_ptrs[0] != nullptr) || (!is_node && bond_ptrs[0] != nullptr)) {
+            std::size_t lat = 0;
+            for (int yl = 0; yl < SY_lat; ++yl) {
+                for (int x = 0; x < L; ++x, ++lat) {
+                    const std::uint8_t seed_code = state_code_at(0, lat);
+                    if (seed_code < 2u) continue;
+                    if (!bits_a.test_and_set_xyz(0, yl, x)) continue;
+
+                    const int c_idx = code_to_color(seed_code);
+                    if (c_idx < 0 || c_idx >= num_colors) continue;
+
+                    long long comp_sites = 0;
+                    long long comp_edge_visits = 0;
+                    bool touches_top = (h_count == 1);
+
+                    temp_bottom_sources.clear();
+                    curr_wave.clear();
+                    const CoordT seed_c = pack_coord(0, yl, x);
+                    curr_wave.push_back(seed_c);
+                    temp_bottom_sources.push_back(seed_c);
+
+                    while (!curr_wave.empty()) {
+                        next_wave.clear();
+                        for (const CoordT u : curr_wave) {
+                            ++comp_sites;
+                            int uhl = 0, uyl = 0, ux = 0;
+                            unpack_coord(u, uhl, uyl, ux);
+                            if (uhl == h_count - 1) touches_top = true;
+
+                            for_each_connected_neighbor(
+                                uhl, uyl, ux, seed_code,
+                                [&](const int vhl, const int vyl, const int vx) {
+                                    ++comp_edge_visits;
+                                    if (vhl == h_count - 1) touches_top = true;
+                                    if (bits_a.test_and_set_xyz(vhl, vyl, vx)) {
+                                        const CoordT vc = pack_coord(vhl, vyl, vx);
+                                        next_wave.push_back(vc);
+                                        if (vhl == 0) {
+                                            temp_bottom_sources.push_back(vc);
+                                        }
+                                    }
+                                });
+                        }
+                        curr_wave.swap(next_wave);
+                    }
+
+                    if (touches_top) {
+                        SpanningCandidate cand;
+                        cand.seed_local = static_cast<std::uint64_t>(lat);
+                        cand.state_code = seed_code;
+                        cand.species = c_idx + 1;
+                        cand.num_sites = comp_sites;
+                        cand.num_bonds = comp_edge_visits / 2;
+                        cand.bottom_sources = std::move(temp_bottom_sources);
+                        spanning_candidates.push_back(std::move(cand));
+                        temp_bottom_sources.clear();
+                    }
                 }
             }
         }
-        // -h
-        if (h_local > 0) {
-            if (grid.get_site(h - 1, lat) == target_val &&
-                (is_node || grid.is_open_bond(h - 1, lat, 2))) {
-                fn(u_local - layer_sites, h_local - 1);
-            }
-        }
-        // +h
-        if (h_local + 1 < h_count) {
-            if (grid.get_site(h + 1, lat) == target_val &&
-                (is_node || grid.is_open_bond(h, lat, 2))) {
-                fn(u_local + layer_sites, h_local + 1);
-            }
-        }
-    };
 
-    struct SpanningCandidate {
-        std::uint64_t seed_local = 0;
-        int active_val = 0;
-        int species = 1;
-        long long num_sites = 0;
-        long long num_bonds = 0;
-    };
+        std::sort(spanning_candidates.begin(), spanning_candidates.end(),
+                  [](const SpanningCandidate& a, const SpanningCandidate& b) {
+                      if (a.num_sites != b.num_sites) return a.num_sites > b.num_sites;
+                      if (a.num_bonds != b.num_bonds) return a.num_bonds > b.num_bonds;
+                      return a.seed_local < b.seed_local;
+                  });
 
-    PackedBitset bits_a(slab_sites);
-    std::vector<std::uint64_t> curr_wave;
-    std::vector<std::uint64_t> next_wave;
-    curr_wave.reserve(std::min<std::size_t>(layer_sites, 1024u * 1024u));
-    next_wave.reserve(std::min<std::size_t>(layer_sites, 1024u * 1024u));
+        res.fractal_counts.sample_index = sample_index;
+        res.fractal_counts.anchor_z = bottom;
+        res.fractal_counts.slab_top_z = top;
+        res.fractal_counts.t_stab = t_stab;
+        res.fractal_counts.interspecies_contact_bonds = interspecies_contact_bonds;
+        res.fractal_counts.interspecies_contact_sites = interspecies_contact_sites;
+        res.num_spanning_clusters = static_cast<int>(spanning_candidates.size());
 
-    std::vector<SpanningCandidate> spanning_candidates;
-
-    // Every spanning cluster must touch z = bottom (h_local = 0).
-    // Seeding exclusively on z = bottom discovers 100% of spanning clusters
-    // across all species while skipping non-spanning interior components.
-    for (std::size_t lat = 0; lat < layer_sites; ++lat) {
-        const int seed_val = grid.get_site(bottom, lat);
-        if (seed_val <= 0) continue;
-        const std::uint64_t seed_local = static_cast<std::uint64_t>(lat);
-        if (!bits_a.test_and_set(seed_local)) continue;
-
-        const int c_idx = value_to_color_index(num_colors, seed_val);
-        if (c_idx < 0 || c_idx >= num_colors) continue;
-
-        long long comp_sites = 0;
-        long long comp_edge_visits = 0;
-        bool touches_top = (h_count == 1);
-
-        curr_wave.clear();
-        curr_wave.push_back(seed_local);
-        while (!curr_wave.empty()) {
-            next_wave.clear();
-            for (const std::uint64_t u : curr_wave) {
-                ++comp_sites;
-                const int uh = static_cast<int>(u / layer_sites);
-                if (uh == h_count - 1) touches_top = true;
-
-                for_each_connected_neighbor(
-                    u, seed_val, [&](const std::uint64_t v, const int vh) {
-                        ++comp_edge_visits;
-                        if (vh == h_count - 1) touches_top = true;
-                        if (bits_a.test_and_set(v)) {
-                            next_wave.push_back(v);
-                        }
-                    });
-            }
-            curr_wave.swap(next_wave);
+        if (spanning_candidates.empty()) {
+            return;
         }
 
-        if (touches_top) {
-            spanning_candidates.push_back({
-                seed_local,
-                seed_val,
-                c_idx + 1,
-                comp_sites,
-                comp_edge_visits / 2
-            });
-        }
-    }
+        RowAlignedBitset bits_b(L, SY_lat, h_count);
+        const std::size_t wpr = bits_a.words_per_row;
+        const std::size_t wpl = bits_a.words_per_layer;
+        const std::size_t total_words = bits_a.words.size();
+        const std::uint64_t last_mask = bits_a.last_row_mask;
+        const int last_top_bit = bits_a.last_row_top_bit;
 
-    std::sort(spanning_candidates.begin(), spanning_candidates.end(),
-              [](const SpanningCandidate& a, const SpanningCandidate& b) {
-                  if (a.num_sites != b.num_sites) return a.num_sites > b.num_sites;
-                  if (a.num_bonds != b.num_bonds) return a.num_bonds > b.num_bonds;
-                  return a.seed_local < b.seed_local;
-              });
+        // Active-word wave buffers for 64-sites-at-a-time exterior flood-fill (64x smaller queue).
+        std::vector<std::uint32_t> curr_words;
+        std::vector<std::uint32_t> next_words;
+        curr_words.reserve(std::min<std::size_t>(wpl * 2u, 262144u));
+        next_words.reserve(std::min<std::size_t>(wpl * 2u, 262144u));
+        PackedBitset word_queued(static_cast<std::uint64_t>(total_words));
 
-    res.fractal_counts.sample_index = sample_index;
-    res.fractal_counts.anchor_z = bottom;
-    res.fractal_counts.slab_top_z = top;
-    res.fractal_counts.t_stab = t_stab;
-    res.fractal_counts.interspecies_contact_bonds = interspecies_contact_bonds;
-    res.fractal_counts.interspecies_contact_sites = interspecies_contact_sites;
-    res.num_spanning_clusters = static_cast<int>(spanning_candidates.size());
+        for (std::size_t ci = 0; ci < spanning_candidates.size(); ++ci) {
+            const SpanningCandidate& cand = spanning_candidates[ci];
 
-    if (spanning_candidates.empty()) {
-        return res;
-    }
-
-    PackedBitset bits_b(slab_sites);
-    std::vector<std::uint64_t> bottom_sources;
-    bottom_sources.reserve(layer_sites);
-
-    for (std::size_t ci = 0; ci < spanning_candidates.size(); ++ci) {
-        const SpanningCandidate& cand = spanning_candidates[ci];
-
-        // 1. Mark cluster membership in bits_a and collect all bottom-plane sources.
-        bits_a.clear();
-        bottom_sources.clear();
-        bits_a.set(cand.seed_local);
-        curr_wave.clear();
-        curr_wave.push_back(cand.seed_local);
-        while (!curr_wave.empty()) {
-            next_wave.clear();
-            for (const std::uint64_t u : curr_wave) {
-                if (u < layer_sites) {
-                    bottom_sources.push_back(u);
-                }
-                for_each_connected_neighbor(
-                    u, cand.active_val, [&](const std::uint64_t v, const int /*vh*/) {
-                        if (bits_a.test_and_set(v)) {
-                            next_wave.push_back(v);
-                        }
-                    });
-            }
-            curr_wave.swap(next_wave);
-        }
-
-        // 2. Shortest path (in edges) from z = bottom to z = top inside this spanning cluster.
-        int sp_edges = -1;
-        std::uint64_t top_reached_local = cand.seed_local;
-        if (!bottom_sources.empty()) {
-            bits_b.clear();
+            // 1+2. Single BFS from cand.bottom_sources simultaneously marks cluster
+            //      membership in bits_a AND computes exact shortest path sp_edges!
+            bits_a.clear();
             curr_wave.clear();
-            for (const std::uint64_t src : bottom_sources) {
-                if (bits_b.test_and_set(src)) {
+            for (const CoordT src : cand.bottom_sources) {
+                int shl = 0, syl = 0, sx = 0;
+                unpack_coord(src, shl, syl, sx);
+                if (bits_a.test_and_set_xyz(shl, syl, sx)) {
                     curr_wave.push_back(src);
                 }
             }
+            int sp_edges = -1;
+            int top_x = 0, top_y = 0;
+            std::uint64_t top_reached_local = cand.seed_local;
             int dist = 0;
-            while (!curr_wave.empty() && sp_edges < 0) {
+            while (!curr_wave.empty()) {
                 next_wave.clear();
-                for (const std::uint64_t u : curr_wave) {
-                    const int uh = static_cast<int>(u / layer_sites);
-                    if (uh == h_count - 1) {
+                for (const CoordT u : curr_wave) {
+                    int uhl = 0, uyl = 0, ux = 0;
+                    unpack_coord(u, uhl, uyl, ux);
+                    if (sp_edges < 0 && uhl == h_count - 1) {
                         sp_edges = dist;
-                        top_reached_local = u;
-                        break;
+                        top_x = ux;
+                        top_y = uyl;
+                        top_reached_local =
+                            static_cast<std::uint64_t>(uhl) * static_cast<std::uint64_t>(layer_sites) +
+                            static_cast<std::uint64_t>(uyl) * static_cast<std::uint64_t>(L) +
+                            static_cast<std::uint64_t>(ux);
                     }
                     for_each_connected_neighbor(
-                        u, cand.active_val, [&](const std::uint64_t v, const int /*vh*/) {
-                            if (bits_a.test(v) && bits_b.test_and_set(v)) {
-                                next_wave.push_back(v);
+                        uhl, uyl, ux, cand.state_code,
+                        [&](const int vhl, const int vyl, const int vx) {
+                            if (bits_a.test_and_set_xyz(vhl, vyl, vx)) {
+                                next_wave.push_back(pack_coord(vhl, vyl, vx));
                             }
                         });
                 }
                 curr_wave.swap(next_wave);
                 ++dist;
             }
-        }
 
-        // 3. Accessible exterior perimeter (Hull total) via exterior complement flood-fill.
-        bits_b.clear();
-        curr_wave.clear();
-        const std::uint64_t top_layer_offset =
-            static_cast<std::uint64_t>(h_count - 1) * static_cast<std::uint64_t>(layer_sites);
-        for (std::size_t lat = 0; lat < layer_sites; ++lat) {
-            const std::uint64_t b_idx = static_cast<std::uint64_t>(lat);
-            if (!bits_a.test(b_idx) && bits_b.test_and_set(b_idx)) {
-                curr_wave.push_back(b_idx);
-            }
+            // 3. Word-level active-word flood-fill of exterior accessible complement in bits_b.
+            bits_b.clear();
+            curr_words.clear();
+            std::uint64_t* __restrict__ wa = bits_a.words.data();
+            std::uint64_t* __restrict__ wb = bits_b.words.data();
+
+            auto seed_layer_words = [&](const int hl) {
+                const std::size_t lbase = static_cast<std::size_t>(hl) * wpl;
+                for (int yl = 0; yl < SY_lat; ++yl) {
+                    const std::size_t rbase = lbase + static_cast<std::size_t>(yl) * wpr;
+                    for (std::size_t wx = 0; wx < wpr; ++wx) {
+                        const std::size_t w = rbase + wx;
+                        const std::uint64_t mask = (wx + 1u == wpr) ? last_mask : ~0ULL;
+                        const std::uint64_t open = (~wa[w]) & mask;
+                        if (open != 0ULL) {
+                            wb[w] = open;
+                            curr_words.push_back(static_cast<std::uint32_t>(w));
+                        }
+                    }
+                }
+            };
+            seed_layer_words(0);
             if (h_count > 1) {
-                const std::uint64_t t_idx = top_layer_offset + static_cast<std::uint64_t>(lat);
-                if (!bits_a.test(t_idx) && bits_b.test_and_set(t_idx)) {
-                    curr_wave.push_back(t_idx);
-                }
+                seed_layer_words(h_count - 1);
             }
-        }
 
-        while (!curr_wave.empty()) {
-            next_wave.clear();
-            for (const std::uint64_t u : curr_wave) {
-                const int h_local = static_cast<int>(u / layer_sites);
-                const std::size_t lat = static_cast<std::size_t>(u % layer_sites);
-                int x = 0, y_lat = 0;
-                grid.decode_lat(lat, x, y_lat);
-                const std::uint64_t lbase = static_cast<std::uint64_t>(h_local) * layer_sites;
-
-                const std::uint64_t v_xm = lbase + grid.lat_index((x == 0) ? (L - 1) : (x - 1), y_lat);
-                if (!bits_a.test(v_xm) && bits_b.test_and_set(v_xm)) next_wave.push_back(v_xm);
-
-                const std::uint64_t v_xp = lbase + grid.lat_index((x + 1 == L) ? 0 : (x + 1), y_lat);
-                if (!bits_a.test(v_xp) && bits_b.test_and_set(v_xp)) next_wave.push_back(v_xp);
-
-                if (dim == 3) {
-                    const std::uint64_t v_ym = lbase + grid.lat_index(x, (y_lat == 0) ? (L - 1) : (y_lat - 1));
-                    if (!bits_a.test(v_ym) && bits_b.test_and_set(v_ym)) next_wave.push_back(v_ym);
-
-                    const std::uint64_t v_yp = lbase + grid.lat_index(x, (y_lat + 1 == L) ? 0 : (y_lat + 1));
-                    if (!bits_a.test(v_yp) && bits_b.test_and_set(v_yp)) next_wave.push_back(v_yp);
+            auto push_word_bits = [&](const std::size_t nw, const std::uint64_t incoming, const std::uint64_t mask) {
+                const std::uint64_t gain = incoming & (~wa[nw]) & mask & (~wb[nw]);
+                if (gain != 0ULL) {
+                    wb[nw] |= gain;
+                    if (word_queued.test_and_set(static_cast<std::uint64_t>(nw))) {
+                        next_words.push_back(static_cast<std::uint32_t>(nw));
+                    }
                 }
+            };
 
-                if (h_local > 0) {
-                    const std::uint64_t v_hm = u - layer_sites;
-                    if (!bits_a.test(v_hm) && bits_b.test_and_set(v_hm)) next_wave.push_back(v_hm);
+            while (!curr_words.empty()) {
+                next_words.clear();
+                for (const std::uint32_t w32 : curr_words) {
+                    const std::size_t w = static_cast<std::size_t>(w32);
+                    const std::size_t hl = w / wpl;
+                    const std::size_t rem = w - hl * wpl;
+                    const std::size_t yl = rem / wpr;
+                    const std::size_t wx = rem - yl * wpr;
+                    const std::uint64_t mask_w = (wx + 1u == wpr) ? last_mask : ~0ULL;
+                    const int top_bit_w = (wx + 1u == wpr) ? last_top_bit : 63;
+
+                    // Intra-word X smear inside free (~wa[w]) sites
+                    const std::uint64_t free_w = (~wa[w]) & mask_w;
+                    std::uint64_t bw = wb[w];
+                    for (;;) {
+                        const std::uint64_t grown = (bw | (bw << 1) | (bw >> 1)) & free_w;
+                        if (grown == bw) break;
+                        bw = grown;
+                    }
+                    wb[w] = bw;
+
+                    // Cross-word X carries (periodic in X)
+                    const std::size_t rbase = hl * wpl + yl * wpr;
+                    if (bw & 1ULL) {
+                        const std::size_t wx_prev = (wx == 0u) ? (wpr - 1u) : (wx - 1u);
+                        const std::size_t nw = rbase + wx_prev;
+                        const int prev_top_bit = (wx_prev + 1u == wpr) ? last_top_bit : 63;
+                        const std::uint64_t prev_mask = (wx_prev + 1u == wpr) ? last_mask : ~0ULL;
+                        push_word_bits(nw, 1ULL << prev_top_bit, prev_mask);
+                    }
+                    if ((bw >> top_bit_w) & 1ULL) {
+                        const std::size_t wx_next = (wx + 1u == wpr) ? 0u : (wx + 1u);
+                        const std::size_t nw = rbase + wx_next;
+                        const std::uint64_t next_mask = (wx_next + 1u == wpr) ? last_mask : ~0ULL;
+                        push_word_bits(nw, 1ULL, next_mask);
+                    }
+
+                    // Y neighbors (3D, periodic in Y)
+                    if (is_3d) {
+                        const std::size_t lbase = hl * wpl;
+                        const std::size_t ym = (yl == 0u) ? static_cast<std::size_t>(L - 1) : (yl - 1u);
+                        const std::size_t yp = (yl + 1u == static_cast<std::size_t>(L)) ? 0u : (yl + 1u);
+                        push_word_bits(lbase + ym * wpr + wx, bw, mask_w);
+                        push_word_bits(lbase + yp * wpr + wx, bw, mask_w);
+                    }
+
+                    // H neighbors (open in H)
+                    if (hl > 0u) {
+                        push_word_bits(w - wpl, bw, mask_w);
+                    }
+                    if (hl + 1u < static_cast<std::size_t>(h_count)) {
+                        push_word_bits(w + wpl, bw, mask_w);
+                    }
                 }
-                if (h_local + 1 < h_count) {
-                    const std::uint64_t v_hp = u + layer_sites;
-                    if (!bits_a.test(v_hp) && bits_b.test_and_set(v_hp)) next_wave.push_back(v_hp);
+                for (const std::uint32_t nw : next_words) {
+                    const std::size_t idx = static_cast<std::size_t>(nw);
+                    word_queued.words[idx >> 6] &= ~(1ULL << (idx & 63u));
                 }
+                curr_words.swap(next_words);
             }
-            curr_wave.swap(next_wave);
-        }
 
-        long long cluster_hull = 0;
-        long long cluster_full_boundary = 0;
-        long long cluster_interspecies_boundary = 0;
-        for (std::size_t wi = 0; wi < bits_a.words.size(); ++wi) {
-            std::uint64_t word = bits_a.words[wi];
-            if (word == 0ULL) continue;
-            const std::uint64_t base_idx = static_cast<std::uint64_t>(wi) << 6;
-            while (word != 0ULL) {
-                const int b = __builtin_ctzll(word);
-                word &= (word - 1ULL);
-                const std::uint64_t u = base_idx + static_cast<std::uint64_t>(b);
-                if (u >= slab_sites) break;
+            // 4. Site-based Hull count & Full Boundary count via 64-site POPCOUNT!
+            //    A cluster site u belongs to the accessible exterior hull iff it touches
+            //    the open bottom/top boundary (h_local == 0 or h_count - 1) OR has at
+            //    least one nearest neighbor in the accessible exterior complement (bits_b).
+            long long cluster_hull = 0;
+            long long cluster_full_boundary = 0;
+            long long cluster_interspecies_boundary = 0;
 
-                const int h_local = static_cast<int>(u / layer_sites);
-                const std::size_t lat = static_cast<std::size_t>(u % layer_sites);
-                const int h = bottom + h_local;
-                int x = 0, y_lat = 0;
-                grid.decode_lat(lat, x, y_lat);
-                const std::uint64_t lbase = static_cast<std::uint64_t>(h_local) * layer_sites;
+            for (int hl = 0; hl < h_count; ++hl) {
+                const std::size_t lbase = static_cast<std::size_t>(hl) * wpl;
+                const bool at_bottom = (hl == 0);
+                const bool at_top = (hl == h_count - 1);
+                for (int yl = 0; yl < SY_lat; ++yl) {
+                    const std::size_t rbase = lbase + static_cast<std::size_t>(yl) * wpr;
+                    const std::size_t ym_rbase = is_3d
+                        ? (lbase + static_cast<std::size_t>((yl == 0) ? (L - 1) : (yl - 1)) * wpr)
+                        : 0u;
+                    const std::size_t yp_rbase = is_3d
+                        ? (lbase + static_cast<std::size_t>((yl + 1 == L) ? 0 : (yl + 1)) * wpr)
+                        : 0u;
 
-                auto check_neighbor_face = [&](const std::uint64_t v,
-                                               const int nh,
-                                               const std::size_t nlat) {
-                    if (!bits_a.test(v)) {
-                        ++cluster_full_boundary;
-                        if (bits_b.test(v)) {
-                            ++cluster_hull;
+                    for (std::size_t wx = 0; wx < wpr; ++wx) {
+                        const std::size_t w = rbase + wx;
+                        const std::uint64_t a = wa[w];
+                        if (a == 0ULL) continue;
+
+                        const std::uint64_t mask = (wx + 1u == wpr) ? last_mask : ~0ULL;
+                        const int cur_top_bit = (wx + 1u == wpr) ? last_top_bit : 63;
+                        const std::size_t wx_prev = (wx == 0u) ? (wpr - 1u) : (wx - 1u);
+                        const std::size_t wx_next = (wx + 1u == wpr) ? 0u : (wx + 1u);
+                        const int prev_top_bit = (wx_prev + 1u == wpr) ? last_top_bit : 63;
+                        const std::uint64_t prev_mask = (wx_prev + 1u == wpr) ? last_mask : ~0ULL;
+                        const std::uint64_t next_mask = (wx_next + 1u == wpr) ? last_mask : ~0ULL;
+
+                        const std::uint64_t b_cur = wb[w];
+                        const std::uint64_t b_prev = wb[rbase + wx_prev];
+                        const std::uint64_t b_next = wb[rbase + wx_next];
+                        std::uint64_t b_adj =
+                            ((b_cur << 1) & mask) | ((b_prev >> prev_top_bit) & 1ULL) |
+                            (b_cur >> 1) | ((b_next & 1ULL) << cur_top_bit);
+
+                        const std::uint64_t na_cur = (~a) & mask;
+                        const std::uint64_t na_prev = (~wa[rbase + wx_prev]) & prev_mask;
+                        const std::uint64_t na_next = (~wa[rbase + wx_next]) & next_mask;
+                        std::uint64_t na_adj =
+                            ((na_cur << 1) & mask) | ((na_prev >> prev_top_bit) & 1ULL) |
+                            (na_cur >> 1) | ((na_next & 1ULL) << cur_top_bit);
+
+                        if (is_3d) {
+                            b_adj |= wb[ym_rbase + wx] | wb[yp_rbase + wx];
+                            na_adj |= ((~wa[ym_rbase + wx]) | (~wa[yp_rbase + wx])) & mask;
                         }
-                        if (num_colors > 1) {
-                            const int nv = grid.get_site(nh, nlat);
-                            if (nv > 0 && nv != cand.active_val) {
-                                ++cluster_interspecies_boundary;
-                            }
+                        if (at_bottom || at_top) {
+                            b_adj = mask;
+                            na_adj = mask;
+                        } else {
+                            b_adj |= wb[w - wpl] | wb[w + wpl];
+                            na_adj |= ((~wa[w - wpl]) | (~wa[w + wpl])) & mask;
                         }
-                    }
-                };
 
-                {
-                    const std::size_t nlat = grid.lat_index((x == 0) ? (L - 1) : (x - 1), y_lat);
-                    check_neighbor_face(lbase + nlat, h, nlat);
-                }
-                {
-                    const std::size_t nlat = grid.lat_index((x + 1 == L) ? 0 : (x + 1), y_lat);
-                    check_neighbor_face(lbase + nlat, h, nlat);
-                }
-                if (dim == 3) {
-                    {
-                        const std::size_t nlat = grid.lat_index(x, (y_lat == 0) ? (L - 1) : (y_lat - 1));
-                        check_neighbor_face(lbase + nlat, h, nlat);
-                    }
-                    {
-                        const std::size_t nlat = grid.lat_index(x, (y_lat + 1 == L) ? 0 : (y_lat + 1));
-                        check_neighbor_face(lbase + nlat, h, nlat);
-                    }
-                }
+                        const std::uint64_t hull_word = a & b_adj;
+                        const std::uint64_t fb_word = a & na_adj;
+                        cluster_hull += static_cast<long long>(__builtin_popcountll(hull_word));
+                        cluster_full_boundary += static_cast<long long>(__builtin_popcountll(fb_word));
 
-                if (h_local == 0) {
-                    ++cluster_full_boundary;
-                    ++cluster_hull;
-                } else {
-                    check_neighbor_face(u - layer_sites, h - 1, lat);
-                }
-
-                if (h_local == h_count - 1) {
-                    ++cluster_full_boundary;
-                    ++cluster_hull;
-                } else {
-                    check_neighbor_face(u + layer_sites, h + 1, lat);
-                }
-            }
-        }
-
-        FractalClusterCounts fc;
-        fc.eligible = true;
-        fc.sample_index = sample_index;
-        fc.species = cand.species;
-        fc.dim = dim;
-        fc.L = L;
-        fc.anchor_z = bottom;
-        fc.slab_top_z = top;
-        fc.t_stab = t_stab;
-        fc.type_percolation = is_node ? "node" : "bond";
-        fc.boundary_conditions = (dim == 2)
-            ? std::vector<std::string>{"x:periodic", "y:open"}
-            : std::vector<std::string>{"x:periodic", "y:periodic", "z:open"};
-        fc.total_occupied_sites = occupied_sites;
-        fc.total_active_bonds = open_bonds_in_slab;
-        fc.largest_component_sites = cand.num_sites;
-        fc.largest_component_bonds = cand.num_bonds;
-        fc.hull_length = cluster_hull;
-        fc.full_boundary_length = cluster_full_boundary;
-        fc.interspecies_boundary_length = cluster_interspecies_boundary;
-        fc.shortest_path_edges = sp_edges;
-        fc.largest_component_seed = cand.seed_local;
-
-        int bx = 0, by = 0, tx = 0, ty = 0;
-        grid.decode_lat(static_cast<std::size_t>(cand.seed_local % layer_sites), bx, by);
-        grid.decode_lat(static_cast<std::size_t>(top_reached_local % layer_sites), tx, ty);
-        fc.minimum_path_yardstick.defined = (sp_edges >= 0);
-        fc.minimum_path_yardstick.reason_if_undefined =
-            (sp_edges >= 0) ? "" : "no_spanning_path";
-        fc.minimum_path_yardstick.path_length = sp_edges;
-        fc.minimum_path_yardstick.base_site = cand.seed_local;
-        fc.minimum_path_yardstick.top_site = top_reached_local;
-        fc.minimum_path_yardstick.base_coordinates = (dim == 2)
-            ? std::vector<int>{bx, bottom}
-            : std::vector<int>{bx, by, bottom};
-        fc.minimum_path_yardstick.top_coordinates = (dim == 2)
-            ? std::vector<int>{tx, top}
-            : std::vector<int>{tx, ty, top};
-
-        res.fractal_counts.spanning_clusters.push_back(std::move(fc));
-
-        if (ci == 0) {
-            res.largest_spanning_sites = cand.num_sites;
-            res.largest_spanning_bonds = cand.num_bonds;
-            res.largest_spanning_sp = sp_edges;
-            res.largest_spanning_hull = cluster_hull;
-            res.largest_spanning_full_boundary = cluster_full_boundary;
-            res.largest_spanning_species = cand.species;
-            res.largest_spanning_interspecies_bonds = cluster_interspecies_boundary;
-        } else {
-            res.other_spanning_sites.push_back(cand.num_sites);
-            res.other_spanning_bonds.push_back(cand.num_bonds);
-            res.other_spanning_sp.push_back(sp_edges);
-            res.other_spanning_hull.push_back(cluster_hull);
-            res.other_spanning_species.push_back(cand.species);
-            res.other_spanning_interspecies_bonds.push_back(cluster_interspecies_boundary);
-        }
-    }
-
-    // 4. Direct intersection between spanning clusters of different species (0 extra memory).
-    if (num_colors > 1 && spanning_candidates.size() >= 2) {
-        bool has_multiple_spanning_species = false;
-        const int first_sp = spanning_candidates[0].species;
-        for (std::size_t ci = 1; ci < spanning_candidates.size(); ++ci) {
-            if (spanning_candidates[ci].species != first_sp) {
-                has_multiple_spanning_species = true;
-                break;
-            }
-        }
-        if (has_multiple_spanning_species) {
-            // bits_a currently holds the last spanning cluster; add all remaining spanning clusters.
-            for (const auto& cand : spanning_candidates) {
-                if (!bits_a.test_and_set(cand.seed_local)) continue;
-                curr_wave.clear();
-                curr_wave.push_back(cand.seed_local);
-                while (!curr_wave.empty()) {
-                    next_wave.clear();
-                    for (const std::uint64_t u : curr_wave) {
-                        for_each_connected_neighbor(
-                            u, cand.active_val, [&](const std::uint64_t v, const int /*vh*/) {
-                                if (bits_a.test_and_set(v)) {
-                                    next_wave.push_back(v);
+                        // For multi-species, count interspecies boundary faces ONLY on boundary sites!
+                        if (num_colors > 1 && fb_word != 0ULL) {
+                            const int x_base = static_cast<int>(wx << 6);
+                            const std::size_t row_off =
+                                static_cast<std::size_t>(yl) * static_cast<std::size_t>(L);
+                            const std::size_t ym_row = is_3d
+                                ? static_cast<std::size_t>((yl == 0) ? (L - 1) : (yl - 1)) * static_cast<std::size_t>(L)
+                                : 0u;
+                            const std::size_t yp_row = is_3d
+                                ? static_cast<std::size_t>((yl + 1 == L) ? 0 : (yl + 1)) * static_cast<std::size_t>(L)
+                                : 0u;
+                            std::uint64_t mw = fb_word;
+                            while (mw != 0ULL) {
+                                const int bit = __builtin_ctzll(mw);
+                                mw &= (mw - 1ULL);
+                                const int x = x_base + bit;
+                                const std::size_t lat = row_off + static_cast<std::size_t>(x);
+                                auto check_inter = [&](const int nhl, const std::size_t nlat) {
+                                    const std::uint8_t nc = state_code_at(nhl, nlat);
+                                    if (nc >= 2u && nc != cand.state_code) {
+                                        ++cluster_interspecies_boundary;
+                                    }
+                                };
+                                check_inter(hl, row_off + static_cast<std::size_t>((x == 0) ? (L - 1) : (x - 1)));
+                                check_inter(hl, row_off + static_cast<std::size_t>((x + 1 == L) ? 0 : (x + 1)));
+                                if (is_3d) {
+                                    check_inter(hl, ym_row + static_cast<std::size_t>(x));
+                                    check_inter(hl, yp_row + static_cast<std::size_t>(x));
                                 }
-                            });
-                    }
-                    curr_wave.swap(next_wave);
-                }
-            }
-
-            long long span_inter_bonds = 0;
-            long long span_inter_sites = 0;
-            for (std::size_t wi = 0; wi < bits_a.words.size(); ++wi) {
-                std::uint64_t word = bits_a.words[wi];
-                if (word == 0ULL) continue;
-                const std::uint64_t base_idx = static_cast<std::uint64_t>(wi) << 6;
-                while (word != 0ULL) {
-                    const int b = __builtin_ctzll(word);
-                    word &= (word - 1ULL);
-                    const std::uint64_t u = base_idx + static_cast<std::uint64_t>(b);
-                    if (u >= slab_sites) break;
-
-                    const int h_local = static_cast<int>(u / layer_sites);
-                    const std::size_t lat = static_cast<std::size_t>(u % layer_sites);
-                    const int h = bottom + h_local;
-                    const int val_u = grid.get_site(h, lat);
-                    int x = 0, y_lat = 0;
-                    grid.decode_lat(lat, x, y_lat);
-                    const std::uint64_t lbase = static_cast<std::uint64_t>(h_local) * layer_sites;
-
-                    bool touches_other_span = false;
-                    if (L > 1) {
-                        const std::size_t nlat_xp = grid.lat_index((x + 1 == L) ? 0 : (x + 1), y_lat);
-                        if (bits_a.test(lbase + nlat_xp) && grid.get_site(h, nlat_xp) != val_u) {
-                            ++span_inter_bonds;
-                            touches_other_span = true;
-                        }
-                        const std::size_t nlat_xm = grid.lat_index((x == 0) ? (L - 1) : (x - 1), y_lat);
-                        if (bits_a.test(lbase + nlat_xm) && grid.get_site(h, nlat_xm) != val_u) {
-                            touches_other_span = true;
-                        }
-                        if (dim == 3) {
-                            const std::size_t nlat_yp = grid.lat_index(x, (y_lat + 1 == L) ? 0 : (y_lat + 1));
-                            if (bits_a.test(lbase + nlat_yp) && grid.get_site(h, nlat_yp) != val_u) {
-                                ++span_inter_bonds;
-                                touches_other_span = true;
-                            }
-                            const std::size_t nlat_ym = grid.lat_index(x, (y_lat == 0) ? (L - 1) : (y_lat - 1));
-                            if (bits_a.test(lbase + nlat_ym) && grid.get_site(h, nlat_ym) != val_u) {
-                                touches_other_span = true;
+                                if (!at_bottom) check_inter(hl - 1, lat);
+                                if (!at_top) check_inter(hl + 1, lat);
                             }
                         }
                     }
-                    if (h_local + 1 < h_count) {
-                        if (bits_a.test(u + layer_sites) && grid.get_site(h + 1, lat) != val_u) {
-                            ++span_inter_bonds;
-                            touches_other_span = true;
-                        }
-                    }
-                    if (h_local > 0) {
-                        if (bits_a.test(u - layer_sites) && grid.get_site(h - 1, lat) != val_u) {
-                            touches_other_span = true;
-                        }
-                    }
-                    if (touches_other_span) {
-                        ++span_inter_sites;
-                    }
                 }
             }
-            res.spanning_interspecies_bonds = span_inter_bonds;
-            res.spanning_interspecies_sites = span_inter_sites;
-            res.fractal_counts.spanning_interspecies_bonds = span_inter_bonds;
-            res.fractal_counts.spanning_interspecies_sites = span_inter_sites;
+
+            FractalClusterCounts fc;
+            fc.eligible = true;
+            fc.sample_index = sample_index;
+            fc.species = cand.species;
+            fc.dim = dim;
+            fc.L = L;
+            fc.anchor_z = bottom;
+            fc.slab_top_z = top;
+            fc.t_stab = t_stab;
+            fc.type_percolation = is_node ? "node" : "bond";
+            fc.boundary_conditions = (dim == 2)
+                ? std::vector<std::string>{"x:periodic", "y:open"}
+                : std::vector<std::string>{"x:periodic", "y:periodic", "z:open"};
+            fc.total_occupied_sites = occupied_sites;
+            fc.total_active_bonds = open_bonds_in_slab;
+            fc.largest_component_sites = cand.num_sites;
+            fc.largest_component_bonds = cand.num_bonds;
+            fc.hull_length = cluster_hull;
+            fc.full_boundary_length = cluster_full_boundary;
+            fc.interspecies_boundary_length = cluster_interspecies_boundary;
+            fc.shortest_path_edges = sp_edges;
+            fc.largest_component_seed = cand.seed_local;
+
+            int bx = 0, by = 0;
+            grid.decode_lat(static_cast<std::size_t>(cand.seed_local % layer_sites), bx, by);
+            fc.minimum_path_yardstick.defined = (sp_edges >= 0);
+            fc.minimum_path_yardstick.reason_if_undefined =
+                (sp_edges >= 0) ? "" : "no_spanning_path";
+            fc.minimum_path_yardstick.path_length = sp_edges;
+            fc.minimum_path_yardstick.base_site = cand.seed_local;
+            fc.minimum_path_yardstick.top_site = top_reached_local;
+            fc.minimum_path_yardstick.base_coordinates = (dim == 2)
+                ? std::vector<int>{bx, bottom}
+                : std::vector<int>{bx, by, bottom};
+            fc.minimum_path_yardstick.top_coordinates = (dim == 2)
+                ? std::vector<int>{top_x, top}
+                : std::vector<int>{top_x, top_y, top};
+
+            res.fractal_counts.spanning_clusters.push_back(std::move(fc));
+
+            if (ci == 0) {
+                res.largest_spanning_sites = cand.num_sites;
+                res.largest_spanning_bonds = cand.num_bonds;
+                res.largest_spanning_sp = sp_edges;
+                res.largest_spanning_hull = cluster_hull;
+                res.largest_spanning_full_boundary = cluster_full_boundary;
+                res.largest_spanning_species = cand.species;
+                res.largest_spanning_interspecies_bonds = cluster_interspecies_boundary;
+            } else {
+                res.other_spanning_sites.push_back(cand.num_sites);
+                res.other_spanning_bonds.push_back(cand.num_bonds);
+                res.other_spanning_sp.push_back(sp_edges);
+                res.other_spanning_hull.push_back(cluster_hull);
+                res.other_spanning_species.push_back(cand.species);
+                res.other_spanning_interspecies_bonds.push_back(cluster_interspecies_boundary);
+            }
         }
+
+        // 5. Direct intersection between spanning clusters of different species (0 extra bitset RAM).
+        if (num_colors > 1 && spanning_candidates.size() >= 2) {
+            bool has_multiple_spanning_species = false;
+            const int first_sp = spanning_candidates[0].species;
+            for (std::size_t ci = 1; ci < spanning_candidates.size(); ++ci) {
+                if (spanning_candidates[ci].species != first_sp) {
+                    has_multiple_spanning_species = true;
+                    break;
+                }
+            }
+            if (has_multiple_spanning_species) {
+                // bits_a currently holds the last spanning cluster; add all remaining spanning clusters.
+                for (std::size_t ci = 0; ci + 1 < spanning_candidates.size(); ++ci) {
+                    const auto& cand = spanning_candidates[ci];
+                    curr_wave.clear();
+                    for (const CoordT src : cand.bottom_sources) {
+                        int shl = 0, syl = 0, sx = 0;
+                        unpack_coord(src, shl, syl, sx);
+                        if (bits_a.test_and_set_xyz(shl, syl, sx)) {
+                            curr_wave.push_back(src);
+                        }
+                    }
+                    while (!curr_wave.empty()) {
+                        next_wave.clear();
+                        for (const CoordT u : curr_wave) {
+                            int uhl = 0, uyl = 0, ux = 0;
+                            unpack_coord(u, uhl, uyl, ux);
+                            for_each_connected_neighbor(
+                                uhl, uyl, ux, cand.state_code,
+                                [&](const int vhl, const int vyl, const int vx) {
+                                    if (bits_a.test_and_set_xyz(vhl, vyl, vx)) {
+                                        next_wave.push_back(pack_coord(vhl, vyl, vx));
+                                    }
+                                });
+                        }
+                        curr_wave.swap(next_wave);
+                    }
+                }
+
+                long long span_inter_bonds = 0;
+                long long span_inter_sites = 0;
+                const std::uint64_t* __restrict__ wa = bits_a.words.data();
+                for (int hl = 0; hl < h_count; ++hl) {
+                    const std::size_t lbase = static_cast<std::size_t>(hl) * wpl;
+                    for (int yl = 0; yl < SY_lat; ++yl) {
+                        const std::size_t rbase = lbase + static_cast<std::size_t>(yl) * wpr;
+                        const std::size_t row_off = static_cast<std::size_t>(yl) * static_cast<std::size_t>(L);
+                        const int yp_idx = (yl + 1 == L) ? 0 : (yl + 1);
+                        const int ym_idx = (yl == 0) ? (L - 1) : (yl - 1);
+                        const std::size_t yp_row = static_cast<std::size_t>(yp_idx) * static_cast<std::size_t>(L);
+                        const std::size_t ym_row = static_cast<std::size_t>(ym_idx) * static_cast<std::size_t>(L);
+                        for (std::size_t wx = 0; wx < wpr; ++wx) {
+                            std::uint64_t word = wa[rbase + wx];
+                            if (word == 0ULL) continue;
+                            const int x_base = static_cast<int>(wx << 6);
+                            while (word != 0ULL) {
+                                const int bit = __builtin_ctzll(word);
+                                word &= (word - 1ULL);
+                                const int x = x_base + bit;
+                                const std::size_t lat = row_off + static_cast<std::size_t>(x);
+                                const std::uint8_t code_u = state_code_at(hl, lat);
+                                bool touches_other_span = false;
+
+                                if (L > 1) {
+                                    const int xp = (x + 1 == L) ? 0 : (x + 1);
+                                    if (bits_a.test_xyz(hl, yl, xp) &&
+                                        state_code_at(hl, row_off + static_cast<std::size_t>(xp)) != code_u) {
+                                        ++span_inter_bonds;
+                                        touches_other_span = true;
+                                    }
+                                    const int xm = (x == 0) ? (L - 1) : (x - 1);
+                                    if (bits_a.test_xyz(hl, yl, xm) &&
+                                        state_code_at(hl, row_off + static_cast<std::size_t>(xm)) != code_u) {
+                                        touches_other_span = true;
+                                    }
+                                    if (is_3d) {
+                                        if (bits_a.test_xyz(hl, yp_idx, x) &&
+                                            state_code_at(hl, yp_row + static_cast<std::size_t>(x)) != code_u) {
+                                            ++span_inter_bonds;
+                                            touches_other_span = true;
+                                        }
+                                        if (bits_a.test_xyz(hl, ym_idx, x) &&
+                                            state_code_at(hl, ym_row + static_cast<std::size_t>(x)) != code_u) {
+                                            touches_other_span = true;
+                                        }
+                                    }
+                                }
+                                if (hl + 1 < h_count) {
+                                    if (bits_a.test_xyz(hl + 1, yl, x) &&
+                                        state_code_at(hl + 1, lat) != code_u) {
+                                        ++span_inter_bonds;
+                                        touches_other_span = true;
+                                    }
+                                }
+                                if (hl > 0) {
+                                    if (bits_a.test_xyz(hl - 1, yl, x) &&
+                                        state_code_at(hl - 1, lat) != code_u) {
+                                        touches_other_span = true;
+                                    }
+                                }
+                                if (touches_other_span) {
+                                    ++span_inter_sites;
+                                }
+                            }
+                        }
+                    }
+                }
+                res.spanning_interspecies_bonds = span_inter_bonds;
+                res.spanning_interspecies_sites = span_inter_sites;
+                res.fractal_counts.spanning_interspecies_bonds = span_inter_bonds;
+                res.fractal_counts.spanning_interspecies_sites = span_inter_sites;
+            }
+        }
+    };
+
+    if (use_u32_coords) {
+        run_topology_with_coord_type(std::uint32_t{0});
+    } else {
+        run_topology_with_coord_type(std::uint64_t{0});
     }
 
     return res;
@@ -3273,19 +3696,25 @@ RawFractionsSeries network::create_raw_fractions(
     std::vector<int> max_heights(static_cast<std::size_t>(num_colors), 0);
 
     struct SlabFrontSite {
-        int h;
-        int x;
-        int y_lat;
-        std::size_t lat;
+        std::int32_t h;
+        std::uint16_t x;
+        std::uint16_t y_lat;
     };
+    static_assert(sizeof(SlabFrontSite) == 8, "SlabFrontSite must be 8 bytes");
 
     std::vector<SlabFrontSite> frontier;
     std::vector<SlabFrontSite> next_frontier;
     frontier.reserve(static_cast<std::size_t>(base_size));
     next_frontier.reserve(static_cast<std::size_t>(base_size));
 
-    SparseFrontCandidates front_candidates(0, true);
-    front_candidates.reserve_frontier(static_cast<std::size_t>(base_size));
+    SlabOverflowCandTable cand_table;
+    cand_table.reserve(static_cast<std::size_t>(base_size));
+
+    std::array<std::uint8_t, 128> active_state_code{};
+    for (int color = 0; color < num_colors; ++color) {
+        active_state_code[static_cast<std::size_t>(color)] =
+            SlidingSlabGrid::encode_state_u8(color_to_active_value(num_colors, color));
+    }
 
     std::vector<std::vector<double>> p_series(static_cast<std::size_t>(num_colors));
     std::vector<std::vector<double>> f_series(static_cast<std::size_t>(num_colors));
@@ -3324,7 +3753,10 @@ RawFractionsSeries network::create_raw_fractions(
             grid.set_site(0, lat, active_val);
             int bx = 0, by_lat = 0;
             grid.decode_lat(lat, bx, by_lat);
-            frontier.push_back(SlabFrontSite{0, bx, by_lat, lat});
+            frontier.push_back(SlabFrontSite{
+                0,
+                static_cast<std::uint16_t>(bx),
+                static_cast<std::uint16_t>(by_lat)});
             ++N_current[static_cast<std::size_t>(color)];
             return true;
         };
@@ -3579,194 +4011,284 @@ RawFractionsSeries network::create_raw_fractions(
         std::fill(N_current.begin(), N_current.end(), 0);
         std::fill(f_current.begin(), f_current.end(), 0.0);
         next_frontier.clear();
-        front_candidates.clear();
+        cand_table.clear();
 
         std::array<std::uint64_t, 128> p_thresh{};
+        std::array<std::uint8_t, 128> is_died{};
         for (int c_i = 0; c_i < num_colors; ++c_i) {
             p_thresh[static_cast<std::size_t>(c_i)] =
                 all_random::bernoulli_threshold(p_curr[static_cast<std::size_t>(c_i)]);
+            is_died[static_cast<std::size_t>(c_i)] =
+                died[static_cast<std::size_t>(c_i)] ? 1u : 0u;
         }
 
         int min_frontier_h = std::numeric_limits<int>::max();
 
+        if (!frontier.empty()) {
+            int cur_min_h = frontier[0].h;
+            int cur_max_h = frontier[0].h;
+            for (const SlabFrontSite& fs : frontier) {
+                if (fs.h < cur_min_h) cur_min_h = fs.h;
+                if (fs.h > cur_max_h) cur_max_h = fs.h;
+            }
+            grid.ensure_range(std::max(0, cur_min_h - 1), cur_max_h + 1);
+        }
+
+        const int min_ret_h = grid.min_retained_h;
+        const std::uint16_t L_m1 = static_cast<std::uint16_t>(L - 1);
+        const std::size_t L_sz = static_cast<std::size_t>(L);
+        const bool is_3d = (dim == 3);
+
         if (is_node) {
             for (const SlabFrontSite& u_site : frontier) {
                 const int h = u_site.h;
-                const std::size_t lat = u_site.lat;
-                const int a_val = grid.get_site(h, lat);
-                if (a_val <= 0) continue;
+                if (h < min_ret_h) continue;
+                const std::uint16_t x = u_site.x;
+                const std::uint16_t y_lat = u_site.y_lat;
+                const std::size_t row_off = static_cast<std::size_t>(y_lat) * L_sz;
+                const std::size_t lat = row_off + static_cast<std::size_t>(x);
 
-                const int cor_idx = value_to_color_index(num_colors, a_val);
-                if (cor_idx < 0 || cor_idx >= num_colors || died[static_cast<std::size_t>(cor_idx)]) {
+                std::uint8_t* const lyr_h = grid.node_layer_ptr(h);
+                const std::uint8_t a_code = lyr_h[lat];
+                if (a_code < 2u || (a_code & SlidingSlabGrid::NODE_TIER_BIT) != 0u) continue;
+                const int cor_idx = (num_colors == 1) ? 0 : (static_cast<int>(a_code) - 3);
+                if (cor_idx < 0 || cor_idx >= num_colors || is_died[static_cast<std::size_t>(cor_idx)]) {
                     continue;
                 }
+                const std::uint8_t c_u8 = static_cast<std::uint8_t>(cor_idx);
 
-                const int x = u_site.x;
-                const int y_lat = u_site.y_lat;
-                const std::int64_t u_key = grid.encode_key(h, lat);
-
-                auto try_add_node_target = [&](const int nh, const std::size_t nlat) {
-                    if (nh < grid.min_retained_h) return;
-                    const int vv = grid.get_site(nh, nlat);
-                    if (vv >= 0) return;
-                    const bool same_color = (num_colors == 1) || (vv == -(cor_idx + 2));
-                    const bool no_color = (vv == -1);
-                    if (!same_color && !no_color) return;
-                    front_candidates.add(grid.encode_key(nh, nlat), FrontCandidate{u_key, cor_idx});
+                auto try_add_node_target = [&](std::uint8_t& cell,
+                                               const int nh,
+                                               const std::uint16_t nx,
+                                               const std::uint16_t ny) {
+                    const std::uint8_t raw = cell;
+                    if (raw == 0u) {
+                        cell = SlidingSlabGrid::NODE_TIER_1;
+                        cand_table.first_entries.push_back(
+                            SlabOverflowCandTable::FirstEntry{nh, nx, ny, c_u8, 0u});
+                    } else if (raw == SlidingSlabGrid::NODE_TIER_1) {
+                        cell = SlidingSlabGrid::NODE_TIER_2;
+                        cand_table.add_extra(nh, nx, ny, c_u8, 0u, true);
+                    } else if (raw == SlidingSlabGrid::NODE_TIER_2) {
+                        cand_table.add_extra(nh, nx, ny, c_u8, 0u, false);
+                    }
                 };
 
-                try_add_node_target(h, grid.lat_index((x == 0) ? (L - 1) : (x - 1), y_lat));
-                try_add_node_target(h, grid.lat_index((x + 1 == L) ? 0 : (x + 1), y_lat));
-                if (dim == 3) {
-                    try_add_node_target(h, grid.lat_index(x, (y_lat == 0) ? (L - 1) : (y_lat - 1)));
-                    try_add_node_target(h, grid.lat_index(x, (y_lat + 1 == L) ? 0 : (y_lat + 1)));
+                const std::uint16_t xm = (x == 0u) ? L_m1 : static_cast<std::uint16_t>(x - 1u);
+                try_add_node_target(lyr_h[row_off + xm], h, xm, y_lat);
+
+                const std::uint16_t xp = (x == L_m1) ? 0u : static_cast<std::uint16_t>(x + 1u);
+                try_add_node_target(lyr_h[row_off + xp], h, xp, y_lat);
+
+                if (is_3d) {
+                    const std::uint16_t ym = (y_lat == 0u) ? L_m1 : static_cast<std::uint16_t>(y_lat - 1u);
+                    try_add_node_target(lyr_h[static_cast<std::size_t>(ym) * L_sz + x], h, x, ym);
+
+                    const std::uint16_t yp = (y_lat == L_m1) ? 0u : static_cast<std::uint16_t>(y_lat + 1u);
+                    try_add_node_target(lyr_h[static_cast<std::size_t>(yp) * L_sz + x], h, x, yp);
                 }
-                if (h > 0) try_add_node_target(h - 1, lat);
-                try_add_node_target(h + 1, lat);
+                if (h > 0 && h - 1 >= min_ret_h) {
+                    try_add_node_target(grid.node_layer_ptr(h - 1)[lat], h - 1, x, y_lat);
+                }
+                try_add_node_target(grid.node_layer_ptr(h + 1)[lat], h + 1, x, y_lat);
             }
 
-            for (std::size_t slot = 0; slot < front_candidates.touched_targets.size(); ++slot) {
-                const std::int64_t viz_key = front_candidates.touched_targets[slot];
-                const int n_cand = static_cast<int>(front_candidates.counts[slot]);
-                if (n_cand <= 0) continue;
-
-                const int pick = rng.uniform_int(0, n_cand - 1);
-                const FrontCandidate chosen = front_candidates.candidate(slot, pick);
-                const int cor_idx = static_cast<int>(chosen.color_idx);
-
-                int h_viz = 0;
-                std::size_t lat_viz = 0;
-                grid.decode_key(viz_key, h_viz, lat_viz);
+            for (const SlabOverflowCandTable::FirstEntry& fe : cand_table.first_entries) {
+                std::uint8_t& cell =
+                    grid.node_layer_ptr(fe.h)[static_cast<std::size_t>(fe.y) * L_sz + fe.x];
+                int cor_idx = static_cast<int>(fe.color0);
+                if (cell == SlidingSlabGrid::NODE_TIER_2) {
+                    const auto& extra = cand_table.find_extra(fe.h, fe.x, fe.y);
+                    const int n_cand = 1 + static_cast<int>(extra.count);
+                    const int pick = rng.uniform_int(0, n_cand - 1);
+                    if (pick > 0) {
+                        cor_idx = static_cast<int>(extra.colors[static_cast<std::size_t>(pick - 1)]);
+                    }
+                }
 
                 if (!rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
-                    grid.set_site(h_viz, lat_viz, 0);
+                    cell = 1u; // blocked (0)
                     continue;
                 }
 
-                grid.set_site(h_viz, lat_viz, color_to_active_value(num_colors, cor_idx));
-                int vx = 0, vy_lat = 0;
-                grid.decode_lat(lat_viz, vx, vy_lat);
-                next_frontier.push_back(SlabFrontSite{h_viz, vx, vy_lat, lat_viz});
-                min_frontier_h = std::min(min_frontier_h, h_viz);
+                cell = active_state_code[static_cast<std::size_t>(cor_idx)];
+                next_frontier.push_back(SlabFrontSite{fe.h, fe.x, fe.y});
+                if (fe.h < min_frontier_h) min_frontier_h = fe.h;
                 ++N_current[static_cast<std::size_t>(cor_idx)];
-                if (h_viz > max_heights[static_cast<std::size_t>(cor_idx)]) {
-                    max_heights[static_cast<std::size_t>(cor_idx)] = h_viz;
+                if (fe.h > max_heights[static_cast<std::size_t>(cor_idx)]) {
+                    max_heights[static_cast<std::size_t>(cor_idx)] = fe.h;
                 }
             }
         } else {
             for (const SlabFrontSite& u_site : frontier) {
                 const int h = u_site.h;
-                const std::size_t lat = u_site.lat;
-                const int a_val = grid.get_site(h, lat);
-                if (a_val <= 0) continue;
+                if (h < min_ret_h) continue;
+                const std::uint16_t x = u_site.x;
+                const std::uint16_t y_lat = u_site.y_lat;
+                const std::size_t row_off = static_cast<std::size_t>(y_lat) * L_sz;
+                const std::size_t lat = row_off + static_cast<std::size_t>(x);
 
-                const int cor_idx = value_to_color_index(num_colors, a_val);
-                if (cor_idx < 0 || cor_idx >= num_colors || died[static_cast<std::size_t>(cor_idx)]) {
+                SlabBondCell* const lyr_h = grid.bond_layer_ptr(h);
+                SlabBondCell& cu = lyr_h[lat];
+                const std::uint8_t a_code = cu.state;
+                if (a_code < 2u) continue;
+                const int cor_idx = (num_colors == 1) ? 0 : (static_cast<int>(a_code) - 3);
+                if (cor_idx < 0 || cor_idx >= num_colors || is_died[static_cast<std::size_t>(cor_idx)]) {
                     continue;
                 }
+                const std::uint8_t c_u8 = static_cast<std::uint8_t>(cor_idx);
+                const std::uint64_t pt_c = p_thresh[static_cast<std::size_t>(cor_idx)];
 
-                const int x = u_site.x;
-                const int y_lat = u_site.y_lat;
-                const std::int64_t u_key = grid.encode_key(h, lat);
-
-                auto try_bond_neighbor = [&](const int nh,
-                                             const std::size_t nlat,
-                                             const std::uint64_t bond_ref) {
-                    if (nh < grid.min_retained_h) return;
-                    const int vv = grid.get_site(nh, nlat);
-                    if (vv == 0) return;
-
-                    if (vv > 0) {
-                        const int neigh_color = value_to_color_index(num_colors, vv);
-                        if (neigh_color != cor_idx) return;
-                        if (!grid.mark_tested_bond_packed(bond_ref)) return;
-                        if (rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
-                            grid.set_open_bond_packed(bond_ref);
+                auto try_bond_neighbor = [&](SlabBondCell& cv,
+                                             SlabBondCell& owner,
+                                             const std::uint8_t tested_bit,
+                                             const int nh,
+                                             const std::uint16_t nx,
+                                             const std::uint16_t ny,
+                                             const std::uint8_t dir_code) {
+                    const std::uint8_t vs = cv.state;
+                    if (vs == 1u) return; // blocked
+                    if (vs >= 2u) {
+                        if (vs != a_code) return;
+                        if ((owner.flags & tested_bit) != 0u) return;
+                        owner.flags |= tested_bit;
+                        if (rng.bernoulli_thresh(pt_c)) {
+                            owner.flags |= static_cast<std::uint8_t>(tested_bit << 3);
                         }
                         return;
                     }
-
-                    const bool same_color = (num_colors == 1) || (vv == -(cor_idx + 2));
-                    const bool no_color = (vv == -1);
-                    if (!same_color && !no_color) return;
-
-                    if (!grid.mark_tested_bond_packed(bond_ref)) return;
-                    if (rng.bernoulli_thresh(p_thresh[static_cast<std::size_t>(cor_idx)])) {
-                        front_candidates.add(grid.encode_key(nh, nlat),
-                                             FrontCandidate{u_key, cor_idx, bond_ref});
+                    // vs == 0u (unvisited gray)
+                    if ((owner.flags & tested_bit) != 0u) return;
+                    owner.flags |= tested_bit;
+                    if (rng.bernoulli_thresh(pt_c)) {
+                        const std::uint8_t tier = cv.flags & SlidingSlabGrid::BOND_TIER_MASK;
+                        if (tier == 0u) {
+                            cv.flags = static_cast<std::uint8_t>((cv.flags & ~SlidingSlabGrid::BOND_TIER_MASK) |
+                                                                 SlidingSlabGrid::BOND_TIER_1);
+                            cand_table.first_entries.push_back(
+                                SlabOverflowCandTable::FirstEntry{nh, nx, ny, c_u8, dir_code});
+                        } else if (tier == SlidingSlabGrid::BOND_TIER_1) {
+                            cv.flags = static_cast<std::uint8_t>((cv.flags & ~SlidingSlabGrid::BOND_TIER_MASK) |
+                                                                 SlidingSlabGrid::BOND_TIER_2);
+                            cand_table.add_extra(nh, nx, ny, c_u8, dir_code, true);
+                        } else {
+                            cand_table.add_extra(nh, nx, ny, c_u8, dir_code, false);
+                        }
                     }
                 };
 
+                // dir_code: 0=-x (owner=cv, bit 0), 1=+x (owner=cu, bit 0),
+                //           2=-y (owner=cv, bit 1), 3=+y (owner=cu, bit 1),
+                //           4=-h (owner=cv, bit 2), 5=+h (owner=cu, bit 2)
                 {
-                    const std::size_t nlat = grid.lat_index((x == 0) ? (L - 1) : (x - 1), y_lat);
-                    try_bond_neighbor(h, nlat, SlidingSlabGrid::pack_bond_ref(h, nlat, 0));
+                    const std::uint16_t xm = (x == 0u) ? L_m1 : static_cast<std::uint16_t>(x - 1u);
+                    SlabBondCell& cv = lyr_h[row_off + xm];
+                    try_bond_neighbor(cv, cv, 1u << 0, h, xm, y_lat, 0u);
                 }
                 {
-                    const std::size_t nlat = grid.lat_index((x + 1 == L) ? 0 : (x + 1), y_lat);
-                    try_bond_neighbor(h, nlat, SlidingSlabGrid::pack_bond_ref(h, lat, 0));
+                    const std::uint16_t xp = (x == L_m1) ? 0u : static_cast<std::uint16_t>(x + 1u);
+                    SlabBondCell& cv = lyr_h[row_off + xp];
+                    try_bond_neighbor(cv, cu, 1u << 0, h, xp, y_lat, 1u);
                 }
-                if (dim == 3) {
+                if (is_3d) {
                     {
-                        const std::size_t nlat = grid.lat_index(x, (y_lat == 0) ? (L - 1) : (y_lat - 1));
-                        try_bond_neighbor(h, nlat, SlidingSlabGrid::pack_bond_ref(h, nlat, 1));
+                        const std::uint16_t ym = (y_lat == 0u) ? L_m1 : static_cast<std::uint16_t>(y_lat - 1u);
+                        SlabBondCell& cv = lyr_h[static_cast<std::size_t>(ym) * L_sz + x];
+                        try_bond_neighbor(cv, cv, 1u << 1, h, x, ym, 2u);
                     }
                     {
-                        const std::size_t nlat = grid.lat_index(x, (y_lat + 1 == L) ? 0 : (y_lat + 1));
-                        try_bond_neighbor(h, nlat, SlidingSlabGrid::pack_bond_ref(h, lat, 1));
+                        const std::uint16_t yp = (y_lat == L_m1) ? 0u : static_cast<std::uint16_t>(y_lat + 1u);
+                        SlabBondCell& cv = lyr_h[static_cast<std::size_t>(yp) * L_sz + x];
+                        try_bond_neighbor(cv, cu, 1u << 1, h, x, yp, 3u);
                     }
                 }
-                if (h > 0) {
-                    try_bond_neighbor(h - 1, lat, SlidingSlabGrid::pack_bond_ref(h - 1, lat, 2));
+                if (h > 0 && h - 1 >= min_ret_h) {
+                    SlabBondCell& cv = grid.bond_layer_ptr(h - 1)[lat];
+                    try_bond_neighbor(cv, cv, 1u << 2, h - 1, x, y_lat, 4u);
                 }
-                try_bond_neighbor(h + 1, lat, SlidingSlabGrid::pack_bond_ref(h, lat, 2));
+                {
+                    SlabBondCell& cv = grid.bond_layer_ptr(h + 1)[lat];
+                    try_bond_neighbor(cv, cu, 1u << 2, h + 1, x, y_lat, 5u);
+                }
             }
 
-            for (std::size_t slot = 0; slot < front_candidates.touched_targets.size(); ++slot) {
-                const std::int64_t viz_key = front_candidates.touched_targets[slot];
-                const int n_cand = static_cast<int>(front_candidates.counts[slot]);
-                if (n_cand <= 0) continue;
+            auto open_bond_from_dir = [&](const int hv,
+                                          const std::uint16_t xv,
+                                          const std::uint16_t yv,
+                                          const std::uint8_t dir_code) {
+                switch (dir_code) {
+                    case 0u:
+                        grid.bond_layer_ptr(hv)[static_cast<std::size_t>(yv) * L_sz + xv].flags |=
+                            static_cast<std::uint8_t>(1u << 3);
+                        break;
+                    case 1u: {
+                        const std::uint16_t ox = (xv == 0u) ? L_m1 : static_cast<std::uint16_t>(xv - 1u);
+                        grid.bond_layer_ptr(hv)[static_cast<std::size_t>(yv) * L_sz + ox].flags |=
+                            static_cast<std::uint8_t>(1u << 3);
+                        break;
+                    }
+                    case 2u:
+                        grid.bond_layer_ptr(hv)[static_cast<std::size_t>(yv) * L_sz + xv].flags |=
+                            static_cast<std::uint8_t>(1u << 4);
+                        break;
+                    case 3u: {
+                        const std::uint16_t oy = (yv == 0u) ? L_m1 : static_cast<std::uint16_t>(yv - 1u);
+                        grid.bond_layer_ptr(hv)[static_cast<std::size_t>(oy) * L_sz + xv].flags |=
+                            static_cast<std::uint8_t>(1u << 4);
+                        break;
+                    }
+                    case 4u:
+                        grid.bond_layer_ptr(hv)[static_cast<std::size_t>(yv) * L_sz + xv].flags |=
+                            static_cast<std::uint8_t>(1u << 5);
+                        break;
+                    case 5u:
+                        if (hv - 1 >= min_ret_h) {
+                            grid.bond_layer_ptr(hv - 1)[static_cast<std::size_t>(yv) * L_sz + xv].flags |=
+                                static_cast<std::uint8_t>(1u << 5);
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            };
 
-                const int target_before = grid.get_site_key(viz_key);
-                const bool target_without_species = (num_colors > 1 && target_before == -1);
+            for (const SlabOverflowCandTable::FirstEntry& fe : cand_table.first_entries) {
+                SlabBondCell& cv =
+                    grid.bond_layer_ptr(fe.h)[static_cast<std::size_t>(fe.y) * L_sz + fe.x];
+                const std::uint8_t tier = cv.flags & SlidingSlabGrid::BOND_TIER_MASK;
+                cv.flags &= static_cast<std::uint8_t>(~SlidingSlabGrid::BOND_TIER_MASK);
 
-                int winning_color = -1;
-                bool valid = false;
-                if (target_without_species) {
-                    const int pick = rng.uniform_int(0, n_cand - 1);
-                    winning_color = static_cast<int>(front_candidates.candidate(slot, pick).color_idx);
-                    valid = (winning_color >= 0 && winning_color < num_colors);
-                } else {
-                    winning_color = (num_colors == 1)
-                        ? 0
-                        : value_to_color_index(num_colors, target_before);
-                    if (winning_color >= 0 && winning_color < num_colors) {
-                        for (int i = 0; i < n_cand; ++i) {
-                            if (static_cast<int>(front_candidates.candidate(slot, i).color_idx) == winning_color) {
-                                valid = true;
-                                break;
-                            }
+                int winning_color = static_cast<int>(fe.color0);
+                if (tier == SlidingSlabGrid::BOND_TIER_2) {
+                    const auto& extra = cand_table.find_extra(fe.h, fe.x, fe.y);
+                    const int n_cand = 1 + static_cast<int>(extra.count);
+                    if (num_colors > 1) {
+                        const int pick = rng.uniform_int(0, n_cand - 1);
+                        if (pick > 0) {
+                            winning_color = static_cast<int>(extra.colors[static_cast<std::size_t>(pick - 1)]);
+                        }
+                    } else {
+                        winning_color = 0;
+                    }
+                    cv.state = active_state_code[static_cast<std::size_t>(winning_color)];
+                    if (static_cast<int>(fe.color0) == winning_color) {
+                        open_bond_from_dir(fe.h, fe.x, fe.y, fe.dir0);
+                    }
+                    for (std::uint8_t ei = 0u; ei < extra.count; ++ei) {
+                        if (static_cast<int>(extra.colors[ei]) == winning_color) {
+                            open_bond_from_dir(fe.h, fe.x, fe.y, extra.dirs[ei]);
                         }
                     }
-                }
-                if (!valid) continue;
-
-                int h_viz = 0;
-                std::size_t lat_viz = 0;
-                grid.decode_key(viz_key, h_viz, lat_viz);
-                grid.set_site(h_viz, lat_viz, color_to_active_value(num_colors, winning_color));
-                for (int i = 0; i < n_cand; ++i) {
-                    const FrontCandidate fc = front_candidates.candidate(slot, i);
-                    if (static_cast<int>(fc.color_idx) != winning_color) continue;
-                    grid.set_open_bond_packed(fc.edge_bit);
+                } else {
+                    cv.state = active_state_code[static_cast<std::size_t>(winning_color)];
+                    open_bond_from_dir(fe.h, fe.x, fe.y, fe.dir0);
                 }
 
-                int vx = 0, vy_lat = 0;
-                grid.decode_lat(lat_viz, vx, vy_lat);
-                next_frontier.push_back(SlabFrontSite{h_viz, vx, vy_lat, lat_viz});
-                min_frontier_h = std::min(min_frontier_h, h_viz);
+                next_frontier.push_back(SlabFrontSite{fe.h, fe.x, fe.y});
+                if (fe.h < min_frontier_h) min_frontier_h = fe.h;
                 ++N_current[static_cast<std::size_t>(winning_color)];
-                if (h_viz > max_heights[static_cast<std::size_t>(winning_color)]) {
-                    max_heights[static_cast<std::size_t>(winning_color)] = h_viz;
+                if (fe.h > max_heights[static_cast<std::size_t>(winning_color)]) {
+                    max_heights[static_cast<std::size_t>(winning_color)] = fe.h;
                 }
             }
         }
@@ -3876,8 +4398,11 @@ RawFractionsSeries network::create_raw_fractions(
                           << " requested=" << requested
                           << std::endl;
                 p_series.clear();
+                p_series.shrink_to_fit();
                 f_series.clear();
+                f_series.shrink_to_fit();
                 t_list.clear();
+                t_list.shrink_to_fit();
                 if (!need_base_snapshot && !next_frontier.empty()) {
                     const int safe_keep = std::min(anchor, min_frontier_h - 2);
                     if (safe_keep > grid.min_retained_h) {

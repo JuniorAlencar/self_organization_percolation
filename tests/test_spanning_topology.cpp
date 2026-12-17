@@ -81,8 +81,9 @@ int main(int argc, char** argv) {
             assert(res.other_spanning_sites.size() == 1 && res.other_spanning_sites[0] == L);
             assert(res.other_spanning_bonds.size() == 1 && res.other_spanning_bonds[0] == L - 1);
             assert(res.other_spanning_sp.size() == 1 && res.other_spanning_sp[0] == L - 1);
-            assert(res.largest_spanning_hull > 0);
+            assert(res.largest_spanning_hull == L + 1);
             assert(res.largest_spanning_hull == res.largest_spanning_full_boundary);
+            assert(res.other_spanning_hull.size() == 1 && res.other_spanning_hull[0] == L);
             assert(res.interspecies_contact_bonds == 0);
             assert(res.interspecies_contact_sites == 0);
             assert(res.spanning_interspecies_bonds == 0);
@@ -128,41 +129,60 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 2. Exterior Hull vs Full Boundary check with an enclosed hole/cavity in 2D (+4 edges) and 3D (+6 faces).
+    // 2. Site-based Exterior Hull vs Full Boundary check with a thick enclosed cavity:
+    //    Build a 5x5 block in 2D (and 5x5x5 cube in 3D) around a 1-site enclosed cavity
+    //    so inner-ring sites adjacent ONLY to the cavity belong to full_boundary_sites
+    //    but NOT to exterior hull_sites!
     {
         SlidingSlabGrid hole_grid(2, L, true);
         for (int h = bottom; h <= top; ++h) {
             hole_grid.set_site(h, hole_grid.lat_index(5, 0), 1);
         }
-        // Build a 3x3 ring around empty center (6, bottom + 5):
-        const int hc = bottom + 5;
-        for (int dx = -1; dx <= 1; ++dx) {
-            for (int dh = -1; dh <= 1; ++dh) {
-                if (dx == 0 && dh == 0) continue; // enclosed empty hole at (6, hc) -> 4 interior edges
-                hole_grid.set_site(hc + dh, hole_grid.lat_index(6 + dx, 0), 1);
+        const int hc = bottom + 6;
+        for (int dx = -2; dx <= 2; ++dx) {
+            for (int dh = -2; dh <= 2; ++dh) {
+                if (dx == 0 && dh == 0) continue; // enclosed 1-site cavity at (8, hc)
+                hole_grid.set_site(hc + dh, hole_grid.lat_index(8 + dx, 0), 1);
             }
         }
+        // Connect column x=5 to 5x5 block (x=6..10)
         auto hole_res = compute_slab_stabilized(hole_grid, 1, bottom, top, 99, 200);
         assert(hole_res.num_spanning_clusters == 1);
-        // Full boundary includes the 4 edges of the enclosed 1-site hole; exterior Hull excludes them!
+        // The 4 inner sites (8+-1, hc) and (8, hc+-1) touch ONLY the enclosed cavity (not exterior):
         assert(hole_res.largest_spanning_full_boundary == hole_res.largest_spanning_hull + 4);
+        assert(hole_res.largest_spanning_hull < hole_res.largest_spanning_sites);
 
         SlidingSlabGrid hole_grid_3d(3, L, true);
         for (int h = bottom; h <= top; ++h) {
             hole_grid_3d.set_site(h, hole_grid_3d.lat_index(5, 6), 1);
         }
-        // Build a 3x3x3 shell around empty center (7, 6, bottom + 5) touching x=5 at x=6:
-        for (int dx = -1; dx <= 1; ++dx) {
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dh = -1; dh <= 1; ++dh) {
-                    if (dx == 0 && dy == 0 && dh == 0) continue; // enclosed 1-site cavity -> 6 interior faces
-                    hole_grid_3d.set_site(hc + dh, hole_grid_3d.lat_index(7 + dx, 6 + dy), 1);
+        // 5x5x5 cube centered at (8, 6, hc) touching column x=5 at x=6, with 1-site enclosed cavity at center
+        for (int dx = -2; dx <= 2; ++dx) {
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dh = -2; dh <= 2; ++dh) {
+                    if (dx == 0 && dy == 0 && dh == 0) continue;
+                    hole_grid_3d.set_site(hc + dh, hole_grid_3d.lat_index(8 + dx, 6 + dy), 1);
                 }
             }
         }
         auto hole_res_3d = compute_slab_stabilized(hole_grid_3d, 1, bottom, top, 100, 200);
         assert(hole_res_3d.num_spanning_clusters == 1);
+        // The 6 face-adjacent inner sites around (8,6,hc) touch ONLY the enclosed cavity:
         assert(hole_res_3d.largest_spanning_full_boundary == hole_res_3d.largest_spanning_hull + 6);
+        assert(hole_res_3d.largest_spanning_hull < hole_res_3d.largest_spanning_sites);
+
+        // Non-power-of-2 L = 65 (crosses 64-bit word boundary: words_per_row = 2, last_top_bit = 0)
+        constexpr int L65 = 65;
+        SlidingSlabGrid grid65(2, L65, true);
+        for (int h = 0; h < L65; ++h) {
+            grid65.set_site(h, grid65.lat_index(0, 0), 1);
+            grid65.set_site(h, grid65.lat_index(64, 0), 1); // periodic neighbor of x=0!
+        }
+        auto res65 = compute_slab_stabilized(grid65, 1, 0, L65 - 1, 101, 200);
+        assert(res65.num_spanning_clusters == 1);
+        assert(res65.largest_spanning_sites == 2 * L65);
+        assert(res65.largest_spanning_hull == 2 * L65);
+        assert(res65.largest_spanning_full_boundary == 2 * L65);
     }
 
     // 3. Two-species (num_colors == 2) strict monochromatic separation in 2D and 3D, node and bond.

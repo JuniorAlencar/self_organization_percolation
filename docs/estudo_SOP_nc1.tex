@@ -1,0 +1,110 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[portuguese]{babel}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{hyperref}
+\geometry{margin=2.3cm}
+
+\title{\textbf{Nota de Estudo I: Percola\c{c}\~ao Auto-Organizada ($n_c = 1$)}\\
+\large Fundamenta\c{c}\~ao F\'isica, Limite Assint\'otico, Continuidade e Crit\'erios Estat\'isticos para $x_0$}
+\author{Baseado em Alencar J\'unior \textit{et al.} e an\'alise num\'erica dos dados}
+\date{Dezembro de 2026}
+
+\begin{document}
+\maketitle
+
+\section{Vis\~ao Geral do Modelo ($n_c = 1$)}
+Na Percola\c{c}\~ao Auto-Organizada (SOP) introduzida por Alencar, Andrade e Lucena~\cite{alencar1997}, um aglomerado cresce a partir de uma parede de largura $L$ ($A = L^{d-1}$ em $d$ dimens\~oes; $A = L$ em $d=2$) segundo a regra de crescimento de Leath~\cite{leath1976}, mas com probabilidade de ocupa\c{c}\~ao $p(t)$ regulada por realimenta\c{c}\~ao global:
+\begin{equation}
+p(t+1) = p(t) + c\,[f_T - f(t)], \qquad f(t) = \frac{N(t)}{A},
+\label{eq:feedback}
+\end{equation}
+onde $N(t)$ \'e o n\'umero de s\'itios ativos na frente no passo $t$, $f_T$ \'e a densidade-alvo da frente e $c > 0$ \'e a rigidez do controle.
+
+\paragraph{Por que $p(t)$ estabiliza perto de $p_c$?}
+Conforme demonstrado por Alencar J\'unior \textit{et al.}~\cite{alencar_main}, no estado estacion\'ario $\langle p(t+1) - p(t) \rangle = 0 \implies \langle f \rangle = f_T$. O feedback n\~ao cria o estado cr\'itico: ele apenas sintoniza $p^*$ ao valor no qual o crescimento de Leath a $p$ fixo ($c = 0$) possui densidade estacion\'aria de frente $f_\infty(p)$ igual ao alvo:
+\begin{equation}
+f_\infty(p^*) = f_T \quad \Longleftrightarrow \quad p^* = f_\infty^{-1}(f_T).
+\label{eq:selection}
+\end{equation}
+Como $f_\infty(p) = 0$ para $p \le p_c$ e cresce continuamente para $p > p_c$, um alvo pequeno $f_T \ll 1$ s\'o pode ser atingido pr\'oximo a $p_c$.
+
+\section{Argumento de Escala e Expoente $\lambda$}
+Pr\'oximo a $p_c$ ($\xi \gg 1$), uma frente que avan\c{c}a com velocidade $w$ e deixa para tr\'as um aglomerado de densidade $\sigma$ tem densidade estacion\'aria $f_\infty \approx w\sigma$~\cite{alencar_main}:
+\begin{itemize}
+  \item A densidade do aglomerado infinito escala como $\sigma \sim (p - p_c)^\beta$, com $\beta = 5/36$ em $2\text{D}$~\cite{stauffer2018}.
+  \item At\'e o comprimento de correla\c{c}\~ao $\xi \sim (p - p_c)^{-\nu}$ ($\nu = 4/3$ em $2\text{D}$), o caminho m\'inimo tem dimens\~ao fractal $d_{\min} \approx 1.1308$~\cite{zhou2012}, exigindo $\xi^{d_{\min}}$ passos para atravessar $\xi$. Logo, $w \sim \xi / \xi^{d_{\min}} \sim (p - p_c)^{\nu(d_{\min}-1)}$.
+\end{itemize}
+Combinando ambos:
+\begin{equation}
+f_\infty(p) \sim (p - p_c)^\lambda, \qquad \lambda = \beta + \nu(d_{\min}-1) \approx 0.313,
+\label{eq:lambda}
+\end{equation}
+e invertendo via Eq.~\eqref{eq:selection} obt\'em-se a dist\^ancia assint\'otica ao limiar no sistema infinito:
+\begin{equation}
+p_\infty(f_T) - p_c \sim f_T^{1/\lambda} \approx f_T^{3.2}.
+\label{eq:pinf_asymp}
+\end{equation}
+
+\section{Efeito de Tamanho Finito e Extrapola\c{c}\~ao}
+Quando $\xi \gtrsim L$, a largura $L$ limita o crescimento. A frente cr\'itica em uma faixa de largura $L$ possui $\sim L^{d_f - d_{\min}}$ s\'itios ativos, logo densidade $L^{d_f - d_{\min} - 1} = L^{-\lambda/\nu}$. A vari\'avel de escala natural \'e $u = f_T L^{\lambda/\nu}$, com $p^* - p_c = L^{-1/\nu}\mathcal{F}(u)$.
+
+Para localizar $p_c$ sem sintonizar $f_T$ com $L$, o artigo utiliza a aproxima\c{c}\~ao em duas etapas:
+\begin{enumerate}
+  \item A $f_T$ fixo, ajusta-se $p^*(L) = p_\infty(f_T) + a L^{-3/4}$ para $L \ge L_{\text{cutoff}}$.
+  \item Extrapola-se $p_\infty(f_T)$ contra $x = f_T^{3.2}$ pela reta $p_\infty(x) = A + B x$, recuperando $p_c = \lim_{f_T \to 0} p_\infty(f_T) = A$ (com precis\~ao de $\sim 4\times 10^{-4}$ para $f_T \le 0.4$~\cite{alencar_main}).
+\end{enumerate}
+
+\section{Validade da Continuidade e Estimativa Estat\'istica de $x_0$ ($n_c = 1$)}
+\subsection{A continuidade \'e fisicamente v\'alida?}
+Sim. Para $p > p_c$ no modelo de Leath ($c=0$), n\~ao h\'a outra transi\c{c}\~ao de fase em $(p_c, 1)$: $f_\infty(p)$ \'e estritamente crescente, suave e anal\'itica ($C^\infty$) em $(p_c, 1)$. Portanto, sua inversa $p_\infty(f_T) = f_\infty^{-1}(f_T)$ \'e matematicamente cont\'inua e suave ($C^\infty$). A quebra observada acima de $f_T \approx 0.3$--$0.4$ n\~ao \'e uma descontinuidade f\'isica, mas sim o afastamento da aproxima\c{c}\~ao assint\'otica~\eqref{eq:pinf_asymp} quando $\xi$ deixa de ser muito maior que o espa\c{c}amento da rede.
+
+\subsection{Estimativa estat\'istica de $x_0$ para $n_c = 1$}
+Testando o ajuste linear $p_\infty(x) = A + B x$ em $0 \le x \le x_0 = f_0^{3.2}$ ($L_{\text{cutoff}} = 4096$, $N_{\text{samples\_perc}} = N_{\text{samples}}$), avaliamos:
+\begin{itemize}
+  \item \textbf{$\chi^2_{\text{red}}$ e RMSE:} erro m\'edio frente \`as barras estat\'isticas;
+  \item \textbf{Estat\'istica de Durbin--Watson ($DW$)}~\cite{durbin1950}: mede autocorrela\c{c}\~ao dos res\'iduos ($DW = \sum (\Delta r_i)^2 / \sum r_i^2$). Valores pr\'oximos de $2$ indicam ru\'ido aleat\'orio sem curvatura sistem\'atica; $DW < 1$ indica vi\'es de curvatura claro.
+\end{itemize}
+
+\begin{table}[h!]
+\centering
+\caption{Varredura estat\'istica do limite linear $x_0 = f_0^{3.2}$ para $n_c = 1$ ($L_{\text{cutoff}} = 4096$).}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Tipo & $f_0$ & $x_0 = f_0^{3.2}$ & $N$ & $A - p_c$ & RMSE & $DW$ ($\chi^2_{\text{red}}$) \\
+\midrule
+Site (\texttt{node}) & $0.28$ & $0.01702$ & $11$ & $+0.000338$ & $0.000029$ & $1.35$ ($3.78$) \\
+Site (\texttt{node}) & $0.30$ & $0.02122$ & $13$ & $+0.000303$ & $0.000035$ & $1.07$ ($5.67$) \\
+Site (\texttt{node}) & $0.32$ & $0.02609$ & $15$ & $+0.000245$ & $0.000051$ & $0.53$ ($12.05$) \\
+Site (\texttt{node}) & $0.36$ & $0.03803$ & $19$ & $+0.000121$ & $0.000087$ & $0.21$ ($35.11$) \\
+Site (\texttt{node}) & $0.40$ & $0.05328$ & $23$ & $+0.000033$ & $0.000108$ & $0.13$ ($49.80$) \\
+\midrule
+Bond (\texttt{bond}) & $0.30$ & $0.02122$ & $7$  & $+0.000414$ & $0.000011$ & $2.83$ ($0.77$) \\
+Bond (\texttt{bond}) & $0.32$ & $0.02609$ & $9$  & $+0.000384$ & $0.000013$ & $1.87$ ($1.03$) \\
+Bond (\texttt{bond}) & $0.34$ & $0.03168$ & $11$ & $+0.000363$ & $0.000015$ & $1.38$ ($1.37$) \\
+Bond (\texttt{bond}) & $0.36$ & $0.03803$ & $13$ & $+0.000338$ & $0.000019$ & $0.95$ ($2.19$) \\
+Bond (\texttt{bond}) & $0.40$ & $0.05328$ & $17$ & $+0.000241$ & $0.000047$ & $0.29$ ($14.57$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Conclus\~ao estat\'istica para $n_c = 1$:}
+\begin{itemize}
+  \item Para \textbf{Site}, a curvatura sistem\'atica ($DW$ caindo abaixo de $1$) surge ap\'os $f_0 \approx 0.28$--$0.30$ ($x_0 \approx 0.017$--$0.021$).
+  \item Para \textbf{Bond}, o regime linear puro sem vi\'es estat\'istico ($DW \approx 1.4$--$1.9$, $\chi^2_{\text{red}} \approx 1$) se estende at\'e $f_0 \approx 0.32$--$0.34$ ($x_0 \approx 0.026$--$0.032$).
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{alencar1997} A. M. Alencar, J. S. Andrade Jr., and L. S. Lucena, \textit{Self-organized percolation}, Phys. Rev. E \textbf{56}, R2379 (1997).
+\bibitem{alencar_main} R. Alencar J\'unior, C. G. L. Sousa, A. A. Moreira, H. J. Herrmann, J. S. Andrade Jr., and H. A. Carmona, \textit{How close to criticality is self-organized percolation?} (manuscrito principal, \texttt{docs/main.pdf}).
+\bibitem{leath1976} P. L. Leath, \textit{Cluster size and boundary distribution near percolation threshold}, Phys. Rev. B \textbf{14}, 5046 (1976).
+\bibitem{stauffer2018} D. Stauffer and A. Aharony, \textit{Introduction to Percolation Theory}, 2nd ed. (Taylor \& Francis, 2018).
+\bibitem{zhou2012} Z. Zhou, J. Yang, Y. Deng, and R. M. Ziff, \textit{Shortest-path fractal dimension for percolation in two and three dimensions}, Phys. Rev. E \textbf{86}, 061101 (2012).
+\bibitem{mertens2022} S. Mertens, \textit{Exact site-percolation probability on the square lattice}, J. Phys. A: Math. Theor. \textbf{55}, 334002 (2022).
+\bibitem{durbin1950} J. Durbin and G. S. Watson, \textit{Testing for serial correlation in least squares regression I}, Biometrika \textbf{37}, 409 (1950).
+\end{thebibliography}
+
+\end{document}

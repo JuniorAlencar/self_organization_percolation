@@ -1,0 +1,110 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[portuguese]{babel}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{hyperref}
+\geometry{margin=2.3cm}
+
+\title{\textbf{Nota de Estudo II: Generaliza\c{c}\~ao Multi-Esp\'ecies ($n_c \ge 1$)}\\
+\large Colapso em $(n_c f_T)^{3.2}$, Regime N\~ao-Assint\'otico ($x_0 < x < 1$), An\'alise de Continuidade e Estima\c{c}\~ao Estat\'istica de $x_0$}
+\author{Extens\~ao do modelo de Alencar J\'unior \textit{et al.} para $n_c$ esp\'ecies}
+\date{Dezembro de 2026}
+
+\begin{document}
+\maketitle
+
+\section{Generaliza\c{c}\~ao da Condi\c{c}\~ao de Plat\^o para $n_c \ge 1$}
+Quando $n_c$ esp\'ecies crescem simultaneamente na mesma rede a partir da parede com fra\c{c}\~ao inicial sim\'etrica $\rho_0 = 1/n_c$ e mesmo alvo individual $f_T$, todas compartilham aproximadamente o mesmo plat\^o $p^*$. A frente ativa total (soma das $n_c$ esp\'ecies) evolui como uma frente \'unica de $n_c = 1$ \`a probabilidade $p$, de modo que por simetria cada cor ocupa em m\'edia $1/n_c$ da densidade estacion\'aria a $p$ fixo ($c = 0$):
+\begin{equation}
+f_{\infty, n_c}(p) \approx \frac{1}{n_c} f_{\infty, 1}(p).
+\label{eq:symmetry}
+\end{equation}
+*(Verifica\c{c}\~ao direta em $L=16384$ para $c=0$: $n_c \cdot f_{\infty,2}(p)/f_{\infty,1}(p) \approx 1.00$ em todo $\Delta p \in [5\times 10^{-4}, 0.15]$, para \texttt{node} e \texttt{bond}.)*
+
+Aplicando a condi\c{c}\~ao estacion\'aria $f_{\infty, n_c}(p^*) = f_T$~\cite{alencar_main}:
+\begin{equation}
+f_{\infty, 1}(p^*) \approx n_c f_T \equiv f_{\text{tot}}.
+\label{eq:ftot}
+\end{equation}
+Portanto, a vari\'avel de escala correta para qualquer $n_c \ge 1$ \'e:
+\begin{equation}
+x = (n_c f_T)^{1/\lambda} \approx (n_c f_T)^{3.2}, \qquad x \in [0, 1],
+\label{eq:x_col}
+\end{equation}
+que se reduz exatamente a $x = f_T^{3.2}$ quando $n_c = 1$. Na sobreposi\c{c}\~ao $n_c f_T \in [0.30, 0.40]$ ($L_{\text{cutoff}}=4096$), $p_\infty(n_c=1)$ e $p_\infty(n_c=2)$ coincidem at\'e a $4^{\text{a}}$ casa decimal ($|\Delta p_\infty| \le 8.4\times 10^{-5}$).
+
+\section{Origem F\'isica da Curvatura em $x_0 < x < 1$}
+Em $n_c = 1$ ($f_T \le 0.4$), tem-se $f_{\text{tot}} \le 0.4$. Em $n_c = 2$ com $f_T$ at\'e $0.4$, por\'em, $f_{\text{tot}} = n_c f_T$ atinge $0.80$ ($x \approx 0.49$). Longe de $p_c$, o comprimento de correla\c{c}\~ao $\xi$ cai para a escala do espa\c{c}amento da rede ($\xi \to 1$), invalidando a lei de pot\^encia fractal $f_{\infty,1} \sim (p - p_c)^\lambda$~\cite{alencar_main}. No limite de satura\c{c}\~ao total da parede ($n_c f_T \to 1$, logo $x \to 1$), tanto a velocidade quanto a densidade da frente tendem a $1$ ($w, \sigma \to 1$), impondo $p_\infty(x=1) = 1$.
+
+Mantendo apenas os **2 par\^ametros originais** $(A, B)$ e garantindo retorno exato ao artigo em $n_c = 1$ ($0 \le x \le x_0$):
+\begin{equation}
+p_\infty(x) =
+\begin{cases}
+A + B\,x, & 0 \le x \le x_0 \\[6pt]
+p_0 + \dfrac{B\,(x - x_0)}{1 + D\,(x - x_0)}, & x_0 < x \le 1
+\end{cases}
+\label{eq:piecewise}
+\end{equation}
+onde $p_0 = A + B x_0$ e $D$ \'e fixado por $p_\infty(1) = 1$:
+\begin{equation}
+D = \frac{B}{1 - p_0} - \frac{1}{1 - x_0} = \frac{B(1 - x_0) - (1 - p_0)}{(1 - p_0)(1 - x_0)}.
+\end{equation}
+\begin{itemize}
+  \item \textbf{Site ($D > 0$):} $B(1 - x_0) > 1 - p_0$; a inclina\c{c}\~ao cr\'itica ultrapassaria $1$ antes de $x = 1$, ent\~ao a curva satura para baixo.
+  \item \textbf{Bond ($D < 0$):} $B(1 - x_0) < 1 - p_0$; como um s\'itio pode ser aberto por m\'ultiplas liga\c{c}\~oes vizinhas, $1 - f_{\infty,1}(p) \sim (1-p)^k$ achata perto de $p = 1$, for\c{c}ando $p_\infty(x)$ a acelerar para cima.
+\end{itemize}
+
+\section{An\'alise Cr\'itica da Continuidade em $x_0$}
+\begin{enumerate}
+  \item \textbf{Continuidade f\'isica ($C^\infty$):} A fun\c{c}\~ao exata $p_\infty(x) = f_{\infty,1}^{-1}(x^{\lambda})$ \'e $C^\infty$ em todo $(0, 1)$, pois n\~ao existe transi\c{c}\~ao de fase acima de $p_c$.
+  \item \textbf{Evid\^encia num\'erica local em $x_0 = 0.4^{3.2} \approx 0.05328$:} Ajustando retas locais imediatamente \`a esquerda ($x \in [0.0415, 0.0533]$) e \`a direita ($x \in [0.0623, 0.1234]$):
+  \begin{itemize}
+    \item \textbf{Site:} $p(x_0^-) = 0.63687$ vs $p(x_0^+) = 0.63782$; inclina\c{c}\~ao passa suavemente de $0.829$ para $0.761$.
+    \item \textbf{Bond:} $p(x_0^-) = 0.51475$ vs $p(x_0^+) = 0.51444$; inclina\c{c}\~ao passa suavemente de $0.278$ para $0.300$.
+  \end{itemize}
+  \item \textbf{Limita\c{c}\~ao do modelo por partes ($C^1$ vs $C^2$):} Como o trecho $x \le x_0$ tem curvatura nula ($p'' = 0$) e o trecho $x > x_0$ tem curvatura n\~ao-nula ($p'' = -2BD$), o modelo por partes \'e $C^1$ (cont\'inuo em valor e derivada primeira), mas possui salto na derivada segunda em $x_0$. Logo, $x_0$ deve ser escolhido estatisticamente para n\~ao contaminar $A$ com curvatura n\~ao-linear.
+\end{enumerate}
+
+\section{Estima\c{c}\~ao Estat\'istica do $x_0$ Ideal ($n_c \ge 1$)}
+Para os dados combinados de $n_c = 1, 2$ filtrados com $p < 0.85$ ($L_{\text{cutoff}} = 4096$), comparamos o Crit\'erio de Informa\c{c}\~ao de Akaike ($\text{AIC} = N\ln(\text{RSS}/N) + 2k$, $k=2$)~\cite{akaike1974}, o RMSE global e o vi\'es $|A - p_c|$ em fun\c{c}\~ao de $f_0 = x_0^{1/3.2}$:
+
+\begin{table}[h!]
+\centering
+\caption{Sele\c{c}\~ao estat\'istica de $x_0 = f_0^{3.2}$ no ajuste cont\'inuo $C^1$ combinado ($n_c = 1, 2$, $p < 0.85$).}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Tipo ($N$) & $f_0$ & $x_0 = f_0^{3.2}$ & $A - p_c$ & RMSE (AIC) \\
+\midrule
+Site ($N=47$) & $0.30$ & $0.02122$ & $-0.000660$ & $0.000940$ ($-651.1$) \\
+Site ($N=47$) & $0.34$ & $0.03168$ & $-0.000285$ & $0.000916$ ($-653.6$) \\
+\textbf{Site ($N=47$)} & $\mathbf{0.36}$ & $\mathbf{0.03803}$ & $\mathbf{-0.000036}$ & $\mathbf{0.000914}$ ($\mathbf{-653.7}$) \\
+Site ($N=47$) & $0.40$ & $0.05328$ & $+0.000569$ & $0.000999$ ($-645.5$) \\
+Site ($N=47$) & $0.44$ & $0.07229$ & $+0.001271$ & $0.001283$ ($-621.9$) \\
+\midrule
+Bond ($N=39$) & $0.25$ & $0.01184$ & $-0.000840$ & $0.001754$ ($-491.0$) \\
+\textbf{Bond ($N=39$)} & $\mathbf{0.32}$ & $\mathbf{0.02609}$ & $\mathbf{-0.000901}$ & $\mathbf{0.001757}$ ($\mathbf{-490.9}$) \\
+Bond ($N=39$) & $0.36$ & $0.03803$ & $-0.000975$ & $0.001765$ ($-490.5$) \\
+Bond ($N=39$) & $0.40$ & $0.05328$ & $-0.001084$ & $0.001789$ ($-489.4$) \\
+Bond ($N=39$) & $0.44$ & $0.07229$ & $-0.001223$ & $0.001842$ ($-487.2$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Resumo para $x_0$ \'otimo:}
+\begin{itemize}
+  \item \textbf{Site ($n_c \ge 1$):} M\'inimo simult\^aneo de AIC ($-653.7$), RMSE ($0.000914$) e vi\'es ($A - p_c = -3.6\times 10^{-5}$) em $\mathbf{f_0^* = 0.36}$ ($\mathbf{x_0^* \approx 0.0380}$).
+  \item \textbf{Bond ($n_c \ge 1$):} Plat\^o \'otimo de AIC/RMSE em $f_0 \in [0.25, 0.34]$; combinando com o teste de Durbin--Watson em $n_c = 1$ ($DW \approx 1.4$--$1.9$), o ponto recomendado \'e $\mathbf{f_0^* \approx 0.32}$ ($\mathbf{x_0^* \approx 0.0261}$), evitando a degrada\c{c}\~ao para $f_0 > 0.36$.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{alencar_main} R. Alencar J\'unior, C. G. L. Sousa, A. A. Moreira, H. J. Herrmann, J. S. Andrade Jr., and H. A. Carmona, \textit{How close to criticality is self-organized percolation?} (\texttt{docs/main.pdf}).
+\bibitem{leath1976} P. L. Leath, \textit{Cluster size and boundary distribution near percolation threshold}, Phys. Rev. B \textbf{14}, 5046 (1976).
+\bibitem{stauffer2018} D. Stauffer and A. Aharony, \textit{Introduction to Percolation Theory}, 2nd ed. (Taylor \& Francis, 2018).
+\bibitem{akaike1974} H. Akaike, \textit{A new look at the statistical model identification}, IEEE Trans. Autom. Control \textbf{19}, 716 (1974).
+\bibitem{burnham2002} K. P. Burnham and D. R. Anderson, \textit{Model Selection and Multimodel Inference}, 2nd ed. (Springer, 2002).
+\end{thebibliography}
+
+\end{document}
