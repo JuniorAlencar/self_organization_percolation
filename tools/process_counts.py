@@ -518,12 +518,20 @@ def process_spanning_sample(sample: dict[str, Any], L: int,
         bulk = box_series(box_curve_for_sample(
             cluster, "d_bulk", L, args.box_epsilon_min, args.box_epsilon_max
         ), "N_bulk")
+        sp_edges = cluster.get("shortest_path_edges")
+        if sp_edges is None:
+            sp_edges = cluster.get("minimum_path_yardstick", {}).get("path_length")
         processed.append({
             "cluster_index": index,
             "source_cluster_index": cluster.get("cluster_index", index),
             "cluster_role": "largest_spanning" if index == 0 else "other_spanning",
             "is_largest_spanning": index == 0,
+            "species": cluster.get("species"),
             "component": cluster["component"],
+            "hull_length": cluster.get("hull_length"),
+            "full_boundary_length": cluster.get("full_boundary_length"),
+            "interspecies_boundary_length": cluster.get("interspecies_boundary_length"),
+            "shortest_path_edges": sp_edges,
             "d_bulk": cluster.get("d_bulk"),
             "d_min": cluster.get("d_min"),
             "properties": {
@@ -535,11 +543,16 @@ def process_spanning_sample(sample: dict[str, Any], L: int,
             },
         })
     return {
-        "topology_schema_version": 2,
+        "topology_schema_version": 3,
         "anchor_z": sample.get("anchor_z"),
+        "slab_top_z": sample.get("slab_top_z"),
         "t_stab": sample.get("t_stab"),
         "num_spanning_clusters": len(processed),
         "largest_spanning_cluster_index": 0 if processed else None,
+        "interspecies_contact_bonds": sample.get("interspecies_contact_bonds"),
+        "interspecies_contact_sites": sample.get("interspecies_contact_sites"),
+        "spanning_interspecies_bonds": sample.get("spanning_interspecies_bonds"),
+        "spanning_interspecies_sites": sample.get("spanning_interspecies_sites"),
         "spanning_clusters": processed,
     }
 
@@ -550,8 +563,10 @@ def cluster_summary_rows(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for cluster in sample.get("spanning_clusters", []):
             row = {key: sample.get(key) for key in
                    ("sample_id", "source_file", "sample_index", "seed", "num_spanning_clusters")}
-            row.update({key: cluster[key] for key in
-                        ("cluster_index", "cluster_role", "is_largest_spanning")})
+            row.update({key: cluster.get(key) for key in
+                        ("cluster_index", "cluster_role", "is_largest_spanning", "species",
+                         "hull_length", "full_boundary_length",
+                         "interspecies_boundary_length", "shortest_path_edges")})
             row.update({key: cluster["component"].get(key) for key in ("num_sites", "num_bonds")})
             for name in ("d_bulk", "d_min"):
                 fit = cluster.get(name) or {}
@@ -563,7 +578,9 @@ def cluster_summary_rows(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 CLUSTER_COLUMNS = [
     "sample_id", "source_file", "sample_index", "seed", "num_spanning_clusters",
-    "cluster_index", "cluster_role", "is_largest_spanning", "num_sites", "num_bonds",
+    "cluster_index", "cluster_role", "is_largest_spanning", "species",
+    "num_sites", "num_bonds",
+    "hull_length", "full_boundary_length", "interspecies_boundary_length", "shortest_path_edges",
     *[f"{name}_{metric}" for name in ("d_bulk", "d_min") for metric in
       ("value", "r_squared", "num_scales", "min_scale", "max_scale", "reason_if_undefined")],
 ]
@@ -822,8 +839,11 @@ def process_counts(args: argparse.Namespace) -> dict[str, Any]:
             write_json_atomic(output_path, output_payload)
             write_csv(output_path.with_suffix(".clusters.csv"), cluster_rows, CLUSTER_COLUMNS)
             write_csv(output_path.with_suffix(".samples.csv"), merged_samples, [
-                "sample_id", "source_file", "sample_index", "seed", "anchor_z", "t_stab",
-                "num_spanning_clusters", "largest_spanning_cluster_index", "cluster_role",
+                "sample_id", "source_file", "sample_index", "seed", "anchor_z", "slab_top_z", "t_stab",
+                "num_spanning_clusters", "largest_spanning_cluster_index",
+                "interspecies_contact_bonds", "interspecies_contact_sites",
+                "spanning_interspecies_bonds", "spanning_interspecies_sites",
+                "cluster_role",
             ])
         split_outputs.append({
             **params,

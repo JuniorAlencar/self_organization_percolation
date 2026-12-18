@@ -14,7 +14,7 @@ from typing import Any
 from topology_parallel import default_jobs, ordered_parallel_map, positive_jobs
 
 
-FRACTIONS_PROCESSING_VERSION = 9
+FRACTIONS_PROCESSING_VERSION = 10
 
 FILENAME_TAG_RE = re.compile(
     r"_P0_(?P<P0>[^_]+)_p0_(?P<p0>[^_.]+(?:\.[^_.]+)?)"
@@ -36,6 +36,7 @@ PARAM_META_KEYS = (
     "rho",
     "window_convention",
     "hull_convention",
+    "interspecies_convention",
     "memory_convention",
 )
 
@@ -43,10 +44,21 @@ OPTIONAL_BACKCOMPAT_META_KEYS = {
     "sample_stability_layers",
     "sample_stability_over_L",
     "hull_convention",
+    "interspecies_convention",
+    "memory_convention",
+}
+
+NON_FATAL_META_DIFF_KEYS = {
+    "sample_stability_layers",
+    "sample_stability_over_L",
+    "hull_convention",
+    "interspecies_convention",
+    "memory_convention",
 }
 
 FRACTION_DATA_KEYS = (
     "anchor_z",
+    "slab_top_z",
     "t_inst",
     "t_stab",
     "p_inst_bond",
@@ -56,11 +68,35 @@ FRACTION_DATA_KEYS = (
     "SP_inst",
     "p_stab_bond",
     "p_stab_node",
+    "p_stab_bond_by_species",
+    "p_stab_node_by_species",
+    "num_spanning_clusters",
     "S_stab",
     "E_stab",
     "SP_stab",
     "hull_length",
     "full_boundary_length",
+    "largest_spanning_species",
+    "largest_spanning_interspecies_bonds",
+    "S_stab_by_species",
+    "E_stab_by_species",
+    "SP_stab_by_species",
+    "hull_length_by_species",
+    "full_boundary_length_by_species",
+    "interspecies_bonds_by_species",
+    "spanning_interspecies_sites_by_species",
+    "spanning_interface_sites_by_pair",
+    "spanning_interface_bonds_by_pair",
+    "other_spanning_sites",
+    "other_spanning_bonds",
+    "other_spanning_sp",
+    "other_spanning_hull",
+    "other_spanning_species",
+    "other_spanning_interspecies_bonds",
+    "interspecies_contact_bonds",
+    "interspecies_contact_sites",
+    "spanning_interspecies_bonds",
+    "spanning_interspecies_sites",
     "external_perimeter_length",
     "hole_size_counts",
 )
@@ -196,8 +232,9 @@ def validate_parameter_meta(
             continue
         if first_meta.get(key) != next_meta.get(key):
             mismatches.append(key)
-    if mismatches and strict:
-        joined = ", ".join(mismatches)
+    fatal_mismatches = [k for k in mismatches if k not in NON_FATAL_META_DIFF_KEYS]
+    if fatal_mismatches and strict:
+        joined = ", ".join(fatal_mismatches)
         raise ValueError(f"{path}: inconsistent parameter metadata: {joined}")
     return mismatches
 
@@ -331,19 +368,32 @@ def spanning_summaries(fraction_path: Path, data: dict[str, Any], n_samples: int
             clusters = []
             for rank, cluster in enumerate(sorted(raw_clusters, key=lambda c: (
                     -c["component"]["num_sites"], c["component"]["component_seed"]))):
+                sp_edges = cluster.get("shortest_path_edges")
+                if sp_edges is None:
+                    sp_edges = cluster.get("minimum_path_yardstick", {}).get("path_length")
                 clusters.append({
                     "cluster_index": rank,
                     "cluster_role": "largest_spanning" if rank == 0 else "other_spanning",
+                    "species": cluster.get("species"),
                     "component": cluster["component"],
+                    "hull_length": cluster.get("hull_length"),
+                    "full_boundary_length": cluster.get("full_boundary_length"),
+                    "interspecies_boundary_length": cluster.get("interspecies_boundary_length"),
                     "d_bulk": cluster.get("d_bulk"),
                     "d_min": cluster.get("d_min"),
-                    "shortest_path_edges": cluster.get("minimum_path_yardstick", {}).get("path_length"),
+                    "shortest_path_edges": sp_edges,
                 })
             status = "available"
+        raw_num_spanning = data.get("num_spanning_clusters")
+        fallback_num_spanning = (
+            raw_num_spanning[index]
+            if isinstance(raw_num_spanning, list) and index < len(raw_num_spanning)
+            else None
+        )
         yield {
             "topology_status": status,
             "topology_source_file": str(path.name) if path is not None else None,
-            "num_spanning_clusters": len(clusters) if clusters is not None else None,
+            "num_spanning_clusters": len(clusters) if clusters is not None else fallback_num_spanning,
             "largest_spanning_cluster": clusters[0] if clusters else None,
             "other_spanning_clusters": clusters[1:] if clusters is not None else None,
         }
@@ -415,9 +465,9 @@ def build_published_fractions_bundle(
             **first_param_meta,
             "mode": "published_fractions",
             "source_mode": "raw_fractions",
-            "schema_version": 2,
-            "spanning_summary_convention": "data arrays aligned by sample; largest_spanning_cluster and other_spanning_clusters summarize stabilized topology; null means unavailable, zero/empty means measured without spanning clusters",
-            "legacy_component_convention": "S_inst/E_inst/SP_inst and S_stab/E_stab/SP_stab retain the original largest-connected-component definition; they are not spanning-cluster selections",
+            "schema_version": 3,
+            "spanning_summary_convention": "data arrays aligned by sample; largest_spanning_cluster and other_spanning_clusters summarize stabilized spanning clusters (for nc > 1, at most one largest spanning cluster per species); *_by_species and spanning_interface_*_by_pair store per-species and pairwise (1 <= i < j <= num_colors) observables; null means unavailable, zero/empty means measured without spanning clusters",
+            "legacy_component_convention": "S_stab/E_stab/SP_stab/hull_length/full_boundary_length track the largest spanning cluster in schema v3 (and largest connected component in legacy v1/v2 data)",
             "n_samples_with_topology": spanning_data["topology_status"].count("available"),
             "processed_at_utc": datetime.now(timezone.utc).isoformat(),
             "relative_parameter_dir": str(rel_parent),

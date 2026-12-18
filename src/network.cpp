@@ -2218,10 +2218,13 @@ struct SlidingSlabGrid {
     static constexpr std::uint8_t BOND_TIER_2    = 0x80u;
 
     struct Layer {
-        std::vector<std::uint8_t> node_state;   // used when is_node == true (1 byte/site)
-        std::vector<SlabBondCell> bond_cells;   // used when is_node == false (2 bytes/site)
+        std::vector<std::uint8_t> node_state;   // active node layer (1 byte/site)
+        std::vector<std::uint8_t> node_packed;  // frozen node layer (0.5 byte/site, 4 bits/site, nc <= 12)
+        std::vector<SlabBondCell> bond_cells;   // active bond layer (2 bytes/site)
+        std::vector<std::uint8_t> bond_packed;  // frozen bond layer (1 byte/site: bits 0..3 state, bits 4..6 open)
     };
     std::deque<Layer> layers;
+    int compacted_until_h = 0;
 
     SlidingSlabGrid(const int dim_, const int L_, const bool is_node_)
         : dim(dim_),
@@ -2230,7 +2233,8 @@ struct SlidingSlabGrid {
           is_node(is_node_),
           layer_sites(static_cast<std::size_t>(L_) *
                       static_cast<std::size_t>(dim_ == 2 ? 1 : L_)),
-          min_retained_h(0) {}
+          min_retained_h(0),
+          compacted_until_h(0) {}
 
     static inline int decode_state_u8(const std::uint8_t raw) {
         if (raw == 0u || (raw & NODE_TIER_BIT) != 0u) return -1;
@@ -2272,6 +2276,38 @@ struct SlidingSlabGrid {
         return static_cast<int>(key / static_cast<std::int64_t>(layer_sites));
     }
 
+    inline void unpack_layer_if_needed(Layer& lyr) const {
+        if (is_node) {
+            if (!lyr.node_packed.empty()) {
+                lyr.node_state.resize(layer_sites);
+                const std::uint8_t* src = lyr.node_packed.data();
+                std::uint8_t* dst = lyr.node_state.data();
+                const std::size_t pairs = layer_sites >> 1;
+                for (std::size_t p = 0; p < pairs; ++p) {
+                    const std::uint8_t b = src[p];
+                    dst[p << 1] = static_cast<std::uint8_t>(b & 0x0Fu);
+                    dst[(p << 1) | 1u] = static_cast<std::uint8_t>(b >> 4);
+                }
+                if ((layer_sites & 1u) != 0u) {
+                    dst[layer_sites - 1u] = static_cast<std::uint8_t>(src[pairs] & 0x0Fu);
+                }
+                std::vector<std::uint8_t>().swap(lyr.node_packed);
+            }
+        } else {
+            if (!lyr.bond_packed.empty()) {
+                lyr.bond_cells.resize(layer_sites);
+                const std::uint8_t* src = lyr.bond_packed.data();
+                SlabBondCell* dst = lyr.bond_cells.data();
+                for (std::size_t i = 0; i < layer_sites; ++i) {
+                    const std::uint8_t b = src[i];
+                    dst[i].state = static_cast<std::uint8_t>(b & 0x0Fu);
+                    dst[i].flags = static_cast<std::uint8_t>((b & 0x70u) >> 1);
+                }
+                std::vector<std::uint8_t>().swap(lyr.bond_packed);
+            }
+        }
+    }
+
     inline void ensure_layer(const int h) {
         if (h < min_retained_h) return;
         const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
@@ -2279,6 +2315,7 @@ struct SlidingSlabGrid {
             layers.resize(rel + 1u);
         }
         Layer& lyr = layers[rel];
+        unpack_layer_if_needed(lyr);
         if (is_node) {
             if (lyr.node_state.empty()) {
                 lyr.node_state.assign(layer_sites, 0u);
@@ -2288,6 +2325,7 @@ struct SlidingSlabGrid {
                 lyr.bond_cells.assign(layer_sites, SlabBondCell{0u, 0u});
             }
         }
+        if (h < compacted_until_h) compacted_until_h = h;
     }
 
     inline void ensure_range(const int h_lo, const int h_hi) {
@@ -2299,12 +2337,14 @@ struct SlidingSlabGrid {
         }
         for (int h = start_h; h <= h_hi; ++h) {
             Layer& lyr = layers[static_cast<std::size_t>(h - min_retained_h)];
+            unpack_layer_if_needed(lyr);
             if (is_node) {
                 if (lyr.node_state.empty()) lyr.node_state.assign(layer_sites, 0u);
             } else {
                 if (lyr.bond_cells.empty()) lyr.bond_cells.assign(layer_sites, SlabBondCell{0u, 0u});
             }
         }
+        if (start_h < compacted_until_h) compacted_until_h = start_h;
     }
 
     inline std::uint8_t* node_layer_ptr(const int h) {
@@ -2316,6 +2356,14 @@ struct SlidingSlabGrid {
         const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
         if (rel >= layers.size()) return nullptr;
         const auto& v = layers[rel].node_state;
+        return v.empty() ? nullptr : v.data();
+    }
+
+    inline const std::uint8_t* node_packed_ptr_const(const int h) const {
+        if (h < min_retained_h) return nullptr;
+        const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
+        if (rel >= layers.size()) return nullptr;
+        const auto& v = layers[rel].node_packed;
         return v.empty() ? nullptr : v.data();
     }
 
@@ -2331,14 +2379,32 @@ struct SlidingSlabGrid {
         return v.empty() ? nullptr : v.data();
     }
 
+    inline const std::uint8_t* bond_packed_ptr_const(const int h) const {
+        if (h < min_retained_h) return nullptr;
+        const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
+        if (rel >= layers.size()) return nullptr;
+        const auto& v = layers[rel].bond_packed;
+        return v.empty() ? nullptr : v.data();
+    }
+
     inline int get_site(const int h, const std::size_t lat) const {
         if (h < min_retained_h) return 0; // discarded history or h < 0 acts as blocked
         const std::size_t rel = static_cast<std::size_t>(h - min_retained_h);
         if (rel >= layers.size()) return -1;
         const Layer& lyr = layers[rel];
         if (is_node) {
+            if (!lyr.node_packed.empty()) {
+                const std::uint8_t b = lyr.node_packed[lat >> 1];
+                const std::uint8_t code = ((lat & 1u) == 0u)
+                    ? static_cast<std::uint8_t>(b & 0x0Fu)
+                    : static_cast<std::uint8_t>(b >> 4);
+                return decode_state_u8(code);
+            }
             if (lyr.node_state.empty()) return -1;
             return decode_state_u8(lyr.node_state[lat]);
+        }
+        if (!lyr.bond_packed.empty()) {
+            return decode_state_u8(static_cast<std::uint8_t>(lyr.bond_packed[lat] & 0x0Fu));
         }
         if (lyr.bond_cells.empty()) return -1;
         return decode_state_u8(lyr.bond_cells[lat].state);
@@ -2387,8 +2453,66 @@ struct SlidingSlabGrid {
         const std::size_t rel = static_cast<std::size_t>(owner_h - min_retained_h);
         if (rel >= layers.size()) return false;
         const Layer& lyr = layers[rel];
+        if (!lyr.bond_packed.empty()) {
+            return (lyr.bond_packed[owner_lat] & static_cast<std::uint8_t>(1u << (dir + 4))) != 0u;
+        }
         if (lyr.bond_cells.empty()) return false;
         return (lyr.bond_cells[owner_lat].flags & static_cast<std::uint8_t>(1u << (dir + 3))) != 0u;
+    }
+
+    void compact_below(const int target_h, const int num_colors, const bool trim_heap = false) {
+        if (num_colors > 12) return; // 4-bit state supports up to 12 species (codes 0..14)
+        const int start_h = std::max(min_retained_h, compacted_until_h);
+        const int max_h = std::min(target_h, min_retained_h + static_cast<int>(layers.size()));
+        if (max_h <= start_h) return;
+        bool compacted_any = false;
+        for (int h = start_h; h < max_h; ++h) {
+            Layer& lyr = layers[static_cast<std::size_t>(h - min_retained_h)];
+            if (is_node) {
+                if (!lyr.node_state.empty()) {
+                    const std::size_t packed_bytes = (layer_sites + 1u) >> 1;
+                    lyr.node_packed.resize(packed_bytes);
+                    const std::uint8_t* src = lyr.node_state.data();
+                    std::uint8_t* dst = lyr.node_packed.data();
+                    const std::size_t pairs = layer_sites >> 1;
+                    for (std::size_t p = 0; p < pairs; ++p) {
+                        const std::uint8_t r0 = src[p << 1];
+                        const std::uint8_t r1 = src[(p << 1) | 1u];
+                        const std::uint8_t c0 = ((r0 & NODE_TIER_BIT) != 0u) ? 0u : static_cast<std::uint8_t>(r0 & 0x0Fu);
+                        const std::uint8_t c1 = ((r1 & NODE_TIER_BIT) != 0u) ? 0u : static_cast<std::uint8_t>(r1 & 0x0Fu);
+                        dst[p] = static_cast<std::uint8_t>(c0 | (c1 << 4));
+                    }
+                    if ((layer_sites & 1u) != 0u) {
+                        const std::uint8_t r0 = src[layer_sites - 1u];
+                        dst[pairs] = ((r0 & NODE_TIER_BIT) != 0u) ? 0u : static_cast<std::uint8_t>(r0 & 0x0Fu);
+                    }
+                    std::vector<std::uint8_t>().swap(lyr.node_state);
+                    compacted_any = true;
+                }
+            } else {
+                if (!lyr.bond_cells.empty()) {
+                    lyr.bond_packed.resize(layer_sites);
+                    const SlabBondCell* src = lyr.bond_cells.data();
+                    std::uint8_t* dst = lyr.bond_packed.data();
+                    for (std::size_t i = 0; i < layer_sites; ++i) {
+                        const std::uint8_t st = static_cast<std::uint8_t>(src[i].state & 0x0Fu);
+                        const std::uint8_t op = static_cast<std::uint8_t>((src[i].flags & 0x38u) << 1);
+                        dst[i] = static_cast<std::uint8_t>(st | op);
+                    }
+                    std::vector<SlabBondCell>().swap(lyr.bond_cells);
+                    compacted_any = true;
+                }
+            }
+        }
+        if (max_h > compacted_until_h) compacted_until_h = max_h;
+#if defined(__linux__) && defined(__GLIBC__)
+        if (trim_heap && compacted_any) {
+            malloc_trim(0);
+        }
+#else
+        (void)trim_heap;
+        (void)compacted_any;
+#endif
     }
 
     void discard_below(const int target_min_h, const bool trim_heap = false) {
@@ -2401,6 +2525,9 @@ struct SlidingSlabGrid {
         }
         if (layers.empty() && min_retained_h < target_min_h) {
             min_retained_h = target_min_h;
+        }
+        if (compacted_until_h < min_retained_h) {
+            compacted_until_h = min_retained_h;
         }
 #if defined(__linux__) && defined(__GLIBC__)
         if (trim_heap && freed_any) {
@@ -2701,32 +2828,52 @@ SlabFractionResult compute_slab_stabilized(
            lateral_area * static_cast<long long>(std::max(0, h_count - 1)));
 
     // Pre-cache raw layer pointers once (eliminates std::deque indirection in all loops).
+    // Supports both active (unpacked) and frozen (packed) layers transparently.
     std::vector<const std::uint8_t*> node_ptrs;
+    std::vector<const std::uint8_t*> node_packed_ptrs;
     std::vector<const SlabBondCell*> bond_ptrs;
+    std::vector<const std::uint8_t*> bond_packed_ptrs;
     if (is_node) {
         node_ptrs.resize(static_cast<std::size_t>(h_count), nullptr);
+        node_packed_ptrs.resize(static_cast<std::size_t>(h_count), nullptr);
         for (int hl = 0; hl < h_count; ++hl) {
             node_ptrs[static_cast<std::size_t>(hl)] = grid.node_layer_ptr_const(bottom + hl);
+            node_packed_ptrs[static_cast<std::size_t>(hl)] = grid.node_packed_ptr_const(bottom + hl);
         }
     } else {
         bond_ptrs.resize(static_cast<std::size_t>(h_count), nullptr);
+        bond_packed_ptrs.resize(static_cast<std::size_t>(h_count), nullptr);
         for (int hl = 0; hl < h_count; ++hl) {
             bond_ptrs[static_cast<std::size_t>(hl)] = grid.bond_layer_ptr_const(bottom + hl);
+            bond_packed_ptrs[static_cast<std::size_t>(hl)] = grid.bond_packed_ptr_const(bottom + hl);
         }
     }
 
     auto state_code_at = [&](const int hl, const std::size_t lat) -> std::uint8_t {
         if (is_node) {
+            const std::uint8_t* p = node_packed_ptrs[static_cast<std::size_t>(hl)];
+            if (p) {
+                const std::uint8_t b = p[lat >> 1];
+                return ((lat & 1u) == 0u)
+                    ? static_cast<std::uint8_t>(b & 0x0Fu)
+                    : static_cast<std::uint8_t>(b >> 4);
+            }
             const std::uint8_t* ptr = node_ptrs[static_cast<std::size_t>(hl)];
             if (!ptr) return 0u;
             const std::uint8_t r = ptr[lat];
             return ((r & SlidingSlabGrid::NODE_TIER_BIT) != 0u) ? 0u : r;
         }
+        const std::uint8_t* bp = bond_packed_ptrs[static_cast<std::size_t>(hl)];
+        if (bp) return static_cast<std::uint8_t>(bp[lat] & 0x0Fu);
         const SlabBondCell* ptr = bond_ptrs[static_cast<std::size_t>(hl)];
         return ptr ? ptr[lat].state : 0u;
     };
 
     auto open_bond_at = [&](const int hl, const std::size_t lat, const int dir) -> bool {
+        const std::uint8_t* bp = bond_packed_ptrs[static_cast<std::size_t>(hl)];
+        if (bp) {
+            return (bp[lat] & static_cast<std::uint8_t>(1u << (dir + 4))) != 0u;
+        }
         const SlabBondCell* ptr = bond_ptrs[static_cast<std::size_t>(hl)];
         return ptr != nullptr &&
                ((ptr[lat].flags & static_cast<std::uint8_t>(1u << (dir + 3))) != 0u);
@@ -2746,8 +2893,10 @@ SlabFractionResult compute_slab_stabilized(
     std::vector<long long> bonds_by_sp(static_cast<std::size_t>(num_colors), 0);
 
     for (int hl = 0; hl < h_count; ++hl) {
-        if (is_node && !node_ptrs[static_cast<std::size_t>(hl)]) continue;
-        if (!is_node && !bond_ptrs[static_cast<std::size_t>(hl)]) continue;
+        if (is_node && !node_ptrs[static_cast<std::size_t>(hl)] &&
+            !node_packed_ptrs[static_cast<std::size_t>(hl)]) continue;
+        if (!is_node && !bond_ptrs[static_cast<std::size_t>(hl)] &&
+            !bond_packed_ptrs[static_cast<std::size_t>(hl)]) continue;
         const bool has_hp = (hl + 1 < h_count);
         const bool has_hm = (hl > 0);
 
@@ -2976,7 +3125,8 @@ SlabFractionResult compute_slab_stabilized(
         // Every spanning cluster must touch z = bottom (h_local = 0).
         // Seeding exclusively on z = bottom discovers 100% of spanning clusters
         // across all species while collecting each cluster's bottom_sources in the same pass.
-        if ((is_node && node_ptrs[0] != nullptr) || (!is_node && bond_ptrs[0] != nullptr)) {
+        if ((is_node && (node_ptrs[0] != nullptr || node_packed_ptrs[0] != nullptr)) ||
+            (!is_node && (bond_ptrs[0] != nullptr || bond_packed_ptrs[0] != nullptr))) {
             std::size_t lat = 0;
             for (int yl = 0; yl < SY_lat; ++yl) {
                 for (int x = 0; x < L; ++x, ++lat) {
@@ -3716,15 +3866,22 @@ RawFractionsSeries network::create_raw_fractions(
     const int sample_gap_layers = std::max(
         0,
         static_cast<int>(std::llround(gap_over_L * static_cast<double>(L))));
-    double stability_over_L = 2.0;
+    double stability_over_L = 0.25;
+    bool custom_stability_over_L = false;
     if (const char* env_stab = std::getenv("SOP_FRACTION_STABILITY_OVER_L")) {
         if (*env_stab != '\0') {
             stability_over_L = std::max(0.0, std::stod(env_stab));
+            custom_stability_over_L = true;
         }
     }
-    const int sample_stability_layers = std::max(
+    int sample_stability_layers = std::max(
         0,
         static_cast<int>(std::llround(stability_over_L * static_cast<double>(L))));
+    if (!custom_stability_over_L) {
+        // Keep at least min(L, 64) layers of downward-branch buffer for small L while
+        // bounding memory to 0.25*L for large 3D/2D lattices (e.g. 512 layers at L=2048).
+        sample_stability_layers = std::max(sample_stability_layers, std::min(L, 64));
+    }
     int hard_max_steps = stop_config.hard_max_steps;
     if (const char* env_steps = std::getenv("SOP_FRACTION_MAX_STEPS")) {
         if (*env_steps != '\0') {
@@ -4124,7 +4281,7 @@ RawFractionsSeries network::create_raw_fractions(
                 if (fs.h < cur_min_h) cur_min_h = fs.h;
                 if (fs.h > cur_max_h) cur_max_h = fs.h;
             }
-            grid.ensure_range(std::max(0, cur_min_h - 1), cur_max_h + 1);
+            grid.ensure_range(std::max(0, cur_min_h - 2), cur_max_h + 1);
         }
 
         const int min_ret_h = grid.min_retained_h;
@@ -4474,8 +4631,10 @@ RawFractionsSeries network::create_raw_fractions(
                     }
                 }
                 if (safe_keep > grid.min_retained_h) {
-                    grid.discard_below(safe_keep, false);
+                    grid.discard_below(safe_keep, (t & 63) == 0);
                 }
+                const int compact_margin = is_node ? 4 : std::min(64, std::max(16, L / 16));
+                grid.compact_below(min_frontier_h - compact_margin, num_colors, (t & 63) == 0);
             }
 
             if (all_equilibrated) {
@@ -4513,7 +4672,8 @@ RawFractionsSeries network::create_raw_fractions(
             }
 
             while (!pending_anchors.empty() &&
-                   z_ready >= pending_anchors.front() + L + sample_stability_layers) {
+                   z_ready >= pending_anchors.front() + L + sample_stability_layers &&
+                   (next_frontier.empty() || min_frontier_h > pending_anchors.front() + L)) {
                 const int sample_anchor = pending_anchors.front();
                 pending_anchors.pop_front();
                 const int sample_top = sample_anchor + L - 1;
@@ -4598,7 +4758,7 @@ RawFractionsSeries network::create_raw_fractions(
                 if (!(need_gap_snapshot && out.collected_samples == 1)) {
                     const int post_keep = next_frontier.empty()
                         ? next_oldest
-                        : std::min(next_oldest, min_frontier_h - 2);
+                        : std::min(next_oldest, min_frontier_h - 32);
                     grid.discard_below(post_keep, true);
                 }
 
@@ -4607,6 +4767,19 @@ RawFractionsSeries network::create_raw_fractions(
                     out.stop_time = t;
                     break;
                 }
+            }
+
+            // Continuously discard completed gap layers and compact frozen layers below the frontier.
+            if (!next_frontier.empty()) {
+                if (!need_base_snapshot && !(need_gap_snapshot && out.collected_samples <= 1)) {
+                    const int next_oldest = pending_anchors.empty() ? anchor : pending_anchors.front();
+                    const int live_keep = std::min(next_oldest, min_frontier_h - 32);
+                    if (live_keep > grid.min_retained_h) {
+                        grid.discard_below(live_keep, (t & 63) == 0);
+                    }
+                }
+                const int compact_margin = is_node ? 4 : std::min(64, std::max(16, L / 16));
+                grid.compact_below(min_frontier_h - compact_margin, num_colors, (t & 63) == 0);
             }
 
             if (out.collected_samples >= requested) {

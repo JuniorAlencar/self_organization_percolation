@@ -1,185 +1,173 @@
-#!/usr/bin/env python3
-"""Generate topological-properties shell scripts from editable parameter lists."""
-
 import os
 from pathlib import Path
-
+import numpy as np
 from src.run_samples_functions import shell_data
 
+# Garante que os scripts shell sejam gerados na pasta shells/ do projeto
+os.chdir(Path(__file__).resolve().parent)
+# DIM = 2 ==========================================
+# L = 512, N_samples = 1400, max_steps = 1500
+# L = 1024, N_samples = 1000, max_steps = 2000
+# L = 1448, N_samples = 9000, max_steps = 2400
+# L = 2048, N_samples = 800, max_steps = 3000
+# L = 2896, N_samples = 600, max_steps = 3800
+# L = 4096, N_samples = 400, max_steps = 4500
+# L = 4598, N_samples = 360, max_steps = 4800
+# L = 5161, N_samples = 330, max_steps = 5200
+# L = 5793, N_samples = 300, max_steps = 5600
+# L = 6502, N_samples = 265, max_steps = 6000
+# L = 7298, N_samples = 230, max_steps = 6500
+# L = 8192, N_samples = 200, max_steps = 7000
+# L = 9742, N_samples = 175, max_steps = 7800
+# L = 11585, N_samples = 150, max_steps = 8800
+# L = 13777, N_samples = 125, max_steps = 9800
+# L = 16384, N_samples = 100, max_steps = 11000
+
+# DIM = 3 ==========================================
+# L = 64, N_samples = 700, max_steps = 700
+# L = 128, N_samples = 400, max_steps = 800
+# L = 256, N_samples = 200, max_steps = 1000
+# L = 512, N_samples = 100, max_steps = 1200
+# L = 1024, N_samples = 50, max_steps = 1500
+# L = 2048, N_samples = 25, max_steps = 2000
+
+# ==============================================================================
+
 
 # =============================================================================
-# PARAMETROS DO RUN
-# Edite as listas e os fors abaixo; cada chamada a shell_data cria um .sh.
+# PARAMETROS DA SIMULACAO (2D 1-COLOR)
 # =============================================================================
 seed = -1
-dim = 2
-
-type_lst = ["bond", "node"]
-L_lst = [512, 645, 813, 1024, 1448, 2048, 2896, 4096, 5793, 8192, 11585, 16384]
-#num_runs_lst = [29, 27, 25, 23, 21, 19, 16, 13, 11, 9, 7, 5]  # one value per L in L_lst
-num_runs_lst = [15, 14, 13, 12, 11, 10, 8, 7, 6, 5, 4, 3]  # one value per L in L_lst
-num_runs_por_L = dict(zip(L_lst, num_runs_lst))
-
+dim = 3
 nc = 1
 c = 0.05
-
-# =============================================================================
-# RELAÇÃO DE ESCALONAMENTO: f_T(L) = lambda * f_{T,min}(L)
-# Valores de f_{T,min}(L) obtidos dos ajustes refinados (c = 0.05, 2D)
-# salvos em SOP_data/ft_min_max_2D_{type_perc}_smooth_refined.csv
-# =============================================================================
-ft_min_por_L = {
-    "bond": {
-        512: 0.2400650,
-        645: 0.2244347,
-        813: 0.2097881,
-        1024: 0.1961397,
-        1448: 0.1772954,
-        2048: 0.1602516,
-        2896: 0.1448552,
-        4096: 0.1309299,
-        5793: 0.1183448,
-        8192: 0.1069734,
-        11585: 0.09669337,
-        16384: 0.08740020,
-    },
-    "node": {
-        512: 0.1893358,
-        645: 0.1775234,
-        813: 0.1664222,
-        1024: 0.1560474,
-        1448: 0.1416711,
-        2048: 0.1286116,
-        2896: 0.1167630,
-        4096: 0.1059995,
-        5793: 0.09622943,
-        8192: 0.08736305,
-        11585: 0.07931259,
-        16384: 0.07200316,
-    },
-}
-
-# Fator multiplicativo lambda (escalonamento f_T(L) = lambda * f_{T,min}(L))
-# Pode ser um valor escalar (ex: 1.0 para f_T = f_{T,min}(L)), uma lista (ex: [1.0]),
-# ou None para usar as listas empíricas padrão por tipo (bond: [1.53...], node: [1.92...])
-lambda_lst = [1.0]
-
-fraction_samples_lst = 30
-fraction_gap = 1.0  # spacing in units of L
-
-p0 = 0.8
+f_T = 0.0
 P0 = 0.2
+
+TMAX = None
 rho = [1.0 / nc]
 multi = True
-Equilibration = "false"
-Properties = "false"
-Mode = "fractions"
-InitialLayout = "random"
-ControlRule = "linear"  # "relative" or "linear"
-ForceTopologicalCounts = True
+Equilibration = 'false'
+Properties = 'false'
+Mode = 'fractions'
+InitialLayout = 'alternating'
+ControlRule = 'linear'
+fraction_gap_over_L = 2.0
 
+#Configuração otimizada para cálculo das médias das caudas (DIM = 2)
+CONFIG_2D = {
+    #   L:    (fractions_sample, rum_runs)
+    512:  (105, 17),
+    #1024:  (100, 16),
+    #1448:  (95, 15),
+    #2048:  (90,14),
+    #2896:  (85,13),
+    #4096:  (80,12),
+    #4598:  (75, 11),
+    #5161:  (70,10),
+    #5793:  (65,9),
+    #6502:  (60,8),
+    #7298:  (55,7),
+    #8192:  (50, 6),
+    #9742:  (45, 5),
+    #11585:  (40, 4),
+    #13777:  (35, 3),
+    #16384:  (30,2)
+}
 
-def as_list(value):
-    if isinstance(value, (list, tuple)):
-        return list(value)
-    return [value]
+# Configuração otimizada para cálculo das médias das caudas (DIM = 3)
+CONFIG_3D = {
+    #    L:    (fractions_sample, rum_runs)
+    64:  (50,10),
+    #128:  (45,9),
+    #256:  (40,8),
+    #512:  (35,7),
+    #645:  (30,6),
+    #813:  (25,5),
+    #1024:  (20,4),
+    #1290:  (15,3),
+    #1625:  (10,2),
+    #2048:  (5,1),
+}
 
+type_perc_lst = ['bond', 'node']
 
-def get_ft_min(type_p: str, l_val: int) -> float:
-    """Retorna f_{T,min} para o tipo e tamanho L especificados."""
-    if type_p in ft_min_por_L and l_val in ft_min_por_L[type_p]:
-        return ft_min_por_L[type_p][l_val]
-    csv_p = Path(__file__).resolve().parent.parent / f"SOP_data/ft_min_max_2D_{type_p}_smooth_refined.csv"
-    if csv_p.exists():
-        import pandas as pd
-        df = pd.read_csv(csv_p)
-        match = df[df["L"] == l_val]
-        if not match.empty:
-            return float(match.iloc[0]["f_T"])
-    raise KeyError(f"f_{{T,min}} para L={l_val} e tipo '{type_p}' não encontrado.")
+config = CONFIG_2D if dim == 2 else CONFIG_3D
 
+P0 = 0.2
+p0_2D = 0.8
+p0_3D = 0.5
+p0 = p0_2D if dim == 2 else p0_3D
 
-if len(num_runs_lst) != len(L_lst):
-    raise ValueError("num_runs_lst must have one value per L in L_lst")
-if dim not in (2, 3):
-    raise ValueError("dim must be 2 or 3")
-if nc <= 0:
-    raise ValueError("nc must be positive")
+p0_site = 0.59274605079016
+p0_bond = 0.5
 
-if lambda_lst is not None:
-    lambda_values = [float(value) for value in as_list(lambda_lst)]
-    if any(value <= 0 for value in lambda_values):
-        raise ValueError("lambda_lst values must be positive")
+p0_site_3D = 0.311608
+p0_bond_3D = 0.2488125
+
+count = 0
+exp_2D = 3.2
+exp_3D = 1.3756
+exp_use = exp_2D if dim == 2 else exp_3D
+ftmax = 0.5**(1/exp_use) / nc
+ft_lst = np.arange(1, int(np.floor(ftmax * 100)) + 1) / 100
+
+if(nc==1):
+    ft_lst = np.round(np.linspace(0.01, 0.8, 5), 2)
 else:
-    lambda_values = None
+    ft_lst = np.round(np.linspace(0.01, 1/nc, 5), 2)
 
-fraction_samples_values = [int(value) for value in as_list(fraction_samples_lst)]
-fraction_gap_values = [float(value) for value in as_list(fraction_gap)]
-if any(value <= 0 for value in fraction_samples_values):
-    raise ValueError("fraction_samples_lst values must be positive")
-if any(value < 0 for value in fraction_gap_values):
-    raise ValueError("fraction_gap values must be non-negative")
-
-os.chdir(Path(__file__).resolve().parent)
-
-count_generated = 0
-for L in L_lst:
-    num_runs = num_runs_por_L[L]
-
-    for type_perc in type_lst:
-        ft_min_base = get_ft_min(type_perc, L)
-        if lambda_values is not None:
-            current_lambdas = lambda_values
-        elif type_perc == "bond":
-            current_lambdas = [1.53, 1.42, 1.32, 1.21, 1.11]
-        elif type_perc == "node":
-            current_lambdas = [1.92, 1.74, 1.55, 1.37, 1.18]
+for type_perc in type_perc_lst:
+    for L, (fractions_sample, num_runs) in config.items():
+        # Faixa visível na Fig. 3(b) e (c): xlim(0.0005, 0.4) para site e xlim(0.0005, 0.15) para bond
+        if type_perc == 'bond':
+            # ~15 pts/década de dp=0.0005 até dp=0.15 (p0 de p_c + 0.0005 até p_c + 0.15)
+            # Se quiser ir até p0=1.0 (dp=0.5), troque 0.15 por 0.5 e n=45
+            dp_lst = np.geomspace(0.0005, 0.15, 40)
+            p0_c = p0_bond if dim == 2 else p0_bond_3D
+            p0_lst = p0_c + dp_lst
         else:
-            current_lambdas = [1.0]
+            # ~15 pts/década de dp=0.0005 até p_c + 0.15
+            dp_lst = np.geomspace(0.0005, 0.15, 40)
+            p0_c = p0_site if dim == 2 else p0_site_3D
+            p0_lst = p0_c + dp_lst
 
-        for lam in current_lambdas:
-            ft = round(float(lam * ft_min_base), 7)
+        #        for p0 in p0_lst:
+        for f_T in ft_lst:
+            p0_val = float(p0)
+            exec_name = (
+            f"L_{L}_ft_{f_T:.4g}_c_{c}_nc_{nc}_dim_{dim}"
+            f"_p0_{p0:.6f}_P0_{P0:.3f}_M_{fractions_sample}_gap_{fraction_gap_over_L}L"
+            f"_{Mode}_{InitialLayout}_{ControlRule}_type_{type_perc}.sh"
+            )
+            shell_data(
+                L=L,
+                type_perc=type_perc,
+                p0=p0,
+                seed=seed,
+                c=c,
+                f_T=f_T,
+                dim=dim,
+                num_colors=nc,
+                num_runs=num_runs,
+                rho=rho,
+                exec_name=exec_name,
+                P0=P0,
+                equlibration=Equilibration,
+                multi=multi,
+                properties=Properties,
+                mode=Mode,
+                initial_layout=InitialLayout,
+                control_rule=ControlRule,
+                fraction_samples=fractions_sample,
+                fraction_gap_over_L=fraction_gap_over_L,
+                max_steps=TMAX,   # 0 ou None => unset SOP_MAX_STEPS
+                )
+            count += 1
 
-            for fraction_samples in fraction_samples_values:
-                for gap_over_L in fraction_gap_values:
-                    mode_tag = "" if Mode == "sop" else f"_{Mode}"
-                    layout_tag = (
-                        "" if InitialLayout == "random" else f"_{InitialLayout}"
-                    )
-                    exec_name = (
-                        f"topological_L_{L}_ft_{ft:.7g}_c_{c}_nc_{nc}"
-                        f"_dim_{dim}_p0_{p0}_P0_{P0}_M_{fraction_samples}"
-                        f"_gap_{gap_over_L:.3f}L{mode_tag}"
-                        f"{layout_tag}_type_{type_perc}.sh"
-                    )
-                    
-                    shell_data(
-                        L,
-                        type_perc,
-                        p0,
-                        seed,
-                        c,
-                        ft,
-                        dim,
-                        nc,
-                        num_runs,
-                        rho,
-                        exec_name,
-                        P0,
-                        Equilibration,
-                        multi,
-                        properties=Properties,
-                        mode=Mode,
-                        initial_layout=InitialLayout,
-                        control_rule=ControlRule,
-                        fraction_samples=fraction_samples,
-                        fraction_gap_over_L=gap_over_L,
-                        force_topological_counts=ForceTopologicalCounts,
-                    )
-                    count_generated += 1
-                    print(
-                        f"[{count_generated:02d}] {exec_name} -> "
-                        f"L={L:5d}, {type_perc}, lambda={lam:g}, ft={ft:.7g}, runs={num_runs:2d}"
-                    )
+tmax_summary = ", ".join(
+    f"L={L_k}: {ms_k if (ms_k is not None and ms_k > 0) else 'free'}"
+    for L_k, (_, ms_k) in config.items()
+) or "nenhum L ativo"
 
-print(f"\nConcluído: {count_generated} shell scripts gerados em shells/")
+print(f"Sucesso! {count} scripts shell gerados na pasta shells/ (TMAX -> {tmax_summary}).")

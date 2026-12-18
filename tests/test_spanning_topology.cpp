@@ -270,6 +270,20 @@ int main(int argc, char** argv) {
             assert(res2_dedup.spanning_interface_sites_by_pair[0].second == 2 * L);
             assert(res2_dedup.spanning_interface_bonds_by_pair[0].first == "1-2");
             assert(res2_dedup.spanning_interface_bonds_by_pair[0].second == L);
+
+            // Compact ALL layers in grid2 (0.5 B/site node, 1 B/site bond) and verify identical topology!
+            grid2.compact_below(top + 1, 2, true);
+            auto res2_packed = compute_slab_stabilized(grid2, 2, bottom, top, 202, 302);
+            assert(res2_packed.num_spanning_clusters == res2_dedup.num_spanning_clusters);
+            assert(res2_packed.largest_spanning_sites_by_species == res2_dedup.largest_spanning_sites_by_species);
+            assert(res2_packed.largest_spanning_bonds_by_species == res2_dedup.largest_spanning_bonds_by_species);
+            assert(res2_packed.largest_spanning_hull_by_species == res2_dedup.largest_spanning_hull_by_species);
+            assert(res2_packed.spanning_interface_sites_by_pair == res2_dedup.spanning_interface_sites_by_pair);
+            assert(res2_packed.spanning_interface_bonds_by_pair == res2_dedup.spanning_interface_bonds_by_pair);
+            // Also verify transparent unpack via ensure_layer:
+            grid2.ensure_layer(bottom);
+            assert(grid2.get_site(bottom, grid2.lat_index(0, 0)) == val_sp1);
+            assert(grid2.get_site(bottom, grid2.lat_index(1, 0)) == val_sp2);
         }
     }
 
