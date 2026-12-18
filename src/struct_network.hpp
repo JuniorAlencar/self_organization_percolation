@@ -285,6 +285,16 @@ struct RawFractionsSeries {
     std::vector<long long> full_boundary_length;
     std::vector<int> largest_spanning_species;
     std::vector<long long> largest_spanning_interspecies_bonds;
+    std::vector<std::vector<long long>> S_stab_by_species;
+    std::vector<std::vector<long long>> E_stab_by_species;
+    std::vector<std::vector<int>> SP_stab_by_species;
+    std::vector<std::vector<long long>> hull_length_by_species;
+    std::vector<std::vector<long long>> full_boundary_length_by_species;
+    std::vector<std::vector<long long>> interspecies_bonds_by_species;
+    std::vector<std::vector<long long>> spanning_interspecies_sites_by_species;
+    // Pairwise interfaces between largest spanning clusters of species i < j (keys "i-j", 1-based).
+    std::vector<std::vector<std::pair<std::string, long long>>> spanning_interface_sites_by_pair;
+    std::vector<std::vector<std::pair<std::string, long long>>> spanning_interface_bonds_by_pair;
     std::vector<std::vector<long long>> other_spanning_sites;
     std::vector<std::vector<long long>> other_spanning_bonds;
     std::vector<std::vector<int>> other_spanning_sp;

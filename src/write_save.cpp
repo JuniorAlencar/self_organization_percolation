@@ -967,9 +967,9 @@ void save_data::save_raw_fractions_json(const RawFractionsSeries& fractions,
     ofs << ",\n";
     ofs << "    \"box_counting_enabled\": false,\n";
     ofs << "    \"window_convention\": \"sample k uses slab [anchor_z[k], anchor_z[k]+L-1] (slab_top_z[k] = anchor_z[k]+L-1), exactly L layers; stab is measured after sample_stability_layers extra layers when all alive species reach anchor_z+L+sample_stability_layers; next anchor advances by L+sample_gap_layers\",\n";
-    ofs << "    \"spanning_convention\": \"monochromatic clusters strictly separated by species touching both anchor_z and anchor_z+L-1; S_stab, E_stab, SP_stab and hull_length describe the largest spanning cluster (0 / -1 if none); other_spanning_* list remaining spanning clusters in descending site order\",\n";
+    ofs << "    \"spanning_convention\": \"monochromatic clusters strictly separated by species touching both anchor_z and anchor_z+L-1; for num_colors > 1, strictly the single largest spanning cluster per species (at most 1 per species) is kept and stored explicitly in *_by_species arrays (0 / -1 if a species does not span); S_stab, E_stab, SP_stab and hull_length describe the globally largest spanning cluster and other_spanning_* list the remaining spanning clusters in descending site order\",\n";
     ofs << "    \"hull_convention\": \"hull_length counts the number of cluster sites belonging to the accessible exterior hull (spanning cluster sites adjacent to the exterior accessible complement or to the open bottom/top slab boundaries, excluding sites only bordering enclosed cavities); full_boundary_length counts all cluster boundary sites adjacent to any non-cluster site or open boundary; box counting is disabled\",\n";
-    ofs << "    \"interspecies_convention\": \"interspecies_contact_bonds/sites count lattice contacts (edges in 2D, faces in 3D) and touching sites between any occupied sites of different species inside the slab; spanning_interspecies_bonds/sites count direct lattice contacts and touching sites strictly between spanning clusters of different species; largest_spanning_interspecies_bonds and other_spanning_interspecies_bonds count boundary elements of each spanning cluster touching any occupied site of another species (0 when num_colors == 1)\",\n";
+    ofs << "    \"interspecies_convention\": \"interspecies_contact_bonds/sites count lattice contacts (edges in 2D, faces in 3D) and touching sites between any occupied sites of different species inside the slab; spanning_interspecies_bonds/sites count direct lattice contacts and touching sites strictly between spanning clusters of different species; spanning_interspecies_sites_by_species counts per-species sites of each species largest spanning cluster touching another species largest spanning cluster (sum equals spanning_interspecies_sites); spanning_interface_sites_by_pair and spanning_interface_bonds_by_pair catalog every unordered species pair 'i-j' (1 <= i < j <= num_colors) with the number of interface sites and contact bonds between the largest spanning clusters of species i and j; interspecies_bonds_by_species counts boundary elements of each species largest spanning cluster touching any occupied site of another species (0 when num_colors == 1)\",\n";
     ofs << "    \"memory_convention\": \"dynamic per-layer allocation; layers below the active sliding window are immediately deallocated\"\n";
     ofs << "  },\n";
     ofs << "  \"data\": {\n";
@@ -1017,6 +1017,46 @@ void save_data::save_raw_fractions_json(const RawFractionsSeries& fractions,
     ofs << ",\n";
     ofs << "    \"largest_spanning_interspecies_bonds\": ";
     write_json_array(ofs, fractions.largest_spanning_interspecies_bonds);
+    ofs << ",\n";
+    ofs << "    \"S_stab_by_species\": ";
+    write_json_nested_array(ofs, fractions.S_stab_by_species);
+    ofs << ",\n";
+    ofs << "    \"E_stab_by_species\": ";
+    write_json_nested_array(ofs, fractions.E_stab_by_species);
+    ofs << ",\n";
+    ofs << "    \"SP_stab_by_species\": ";
+    write_json_nested_array(ofs, fractions.SP_stab_by_species);
+    ofs << ",\n";
+    ofs << "    \"hull_length_by_species\": ";
+    write_json_nested_array(ofs, fractions.hull_length_by_species);
+    ofs << ",\n";
+    ofs << "    \"full_boundary_length_by_species\": ";
+    write_json_nested_array(ofs, fractions.full_boundary_length_by_species);
+    ofs << ",\n";
+    ofs << "    \"interspecies_bonds_by_species\": ";
+    write_json_nested_array(ofs, fractions.interspecies_bonds_by_species);
+    ofs << ",\n";
+    auto write_pair_map_array = [&](const std::vector<std::vector<std::pair<std::string, long long>>>& vec) {
+        ofs << "[";
+        for (std::size_t i = 0; i < vec.size(); ++i) {
+            if (i > 0) ofs << ", ";
+            ofs << "{";
+            for (std::size_t j = 0; j < vec[i].size(); ++j) {
+                if (j > 0) ofs << ", ";
+                ofs << "\"" << vec[i][j].first << "\": " << vec[i][j].second;
+            }
+            ofs << "}";
+        }
+        ofs << "]";
+    };
+    ofs << "    \"spanning_interspecies_sites_by_species\": ";
+    write_json_nested_array(ofs, fractions.spanning_interspecies_sites_by_species);
+    ofs << ",\n";
+    ofs << "    \"spanning_interface_sites_by_pair\": ";
+    write_pair_map_array(fractions.spanning_interface_sites_by_pair);
+    ofs << ",\n";
+    ofs << "    \"spanning_interface_bonds_by_pair\": ";
+    write_pair_map_array(fractions.spanning_interface_bonds_by_pair);
     ofs << ",\n";
     ofs << "    \"other_spanning_sites\": ";
     write_json_nested_array(ofs, fractions.other_spanning_sites);

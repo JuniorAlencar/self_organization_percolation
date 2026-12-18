@@ -235,7 +235,81 @@ int main(int argc, char** argv) {
             assert(res2.p_node_by_species.size() == 2);
             // Both species have L+1 sites total in the slab (Sp1: L+1 spanning; Sp2: L spanning + 1 isolated).
             assert(std::abs(res2.p_node_by_species[0] - res2.p_node_by_species[1]) < 1e-12);
+            // Per-species largest spanning cluster arrays: index 0 = Species 1, index 1 = Species 2.
+            assert(res2.largest_spanning_sites_by_species.size() == 2);
+            assert(res2.largest_spanning_sites_by_species[0] == L + 1);
+            assert(res2.largest_spanning_sites_by_species[1] == L);
+            assert(res2.largest_spanning_sp_by_species[0] == L - 1);
+            assert(res2.largest_spanning_sp_by_species[1] == L - 1);
+            assert(res2.largest_spanning_hull_by_species[0] == L + 1);
+            assert(res2.largest_spanning_hull_by_species[1] == L);
+            assert(res2.largest_spanning_interspecies_bonds_by_species[0] == L + 1);
+            assert(res2.largest_spanning_interspecies_bonds_by_species[1] == L);
+            assert(res2.spanning_interspecies_sites_by_species.size() == 2);
+            assert(res2.spanning_interspecies_sites_by_species[0] == L);
+            assert(res2.spanning_interspecies_sites_by_species[1] == L);
+            assert(res2.spanning_interspecies_sites_by_species[0] +
+                       res2.spanning_interspecies_sites_by_species[1] ==
+                   res2.spanning_interspecies_sites);
+
+            // Add a SECOND (smaller) spanning cluster of Species 1 at x = 10 -> must be excluded so
+            // only 1 largest percolating cluster per species is kept when num_colors > 1!
+            for (int h = bottom; h <= top; ++h) {
+                grid2.set_site(h, grid2.lat_index(10, 0), val_sp1);
+                if (!is_node && h < top) {
+                    grid2.set_open_bond_dir(h, grid2.lat_index(10, 0), 2);
+                }
+            }
+            auto res2_dedup = compute_slab_stabilized(grid2, 2, bottom, top, 201, 301);
+            assert(res2_dedup.num_spanning_clusters == 2);
+            assert(res2_dedup.largest_spanning_sites_by_species[0] == L + 1);
+            assert(res2_dedup.largest_spanning_sites_by_species[1] == L);
+            assert(res2_dedup.fractal_counts.spanning_clusters.size() == 2);
+            assert(res2_dedup.spanning_interface_sites_by_pair.size() == 1);
+            assert(res2_dedup.spanning_interface_sites_by_pair[0].first == "1-2");
+            assert(res2_dedup.spanning_interface_sites_by_pair[0].second == 2 * L);
+            assert(res2_dedup.spanning_interface_bonds_by_pair[0].first == "1-2");
+            assert(res2_dedup.spanning_interface_bonds_by_pair[0].second == L);
         }
+    }
+
+    // 4. Three-species (num_colors == 3) pairwise interface cataloging with triple-junction sites.
+    //    Place Sp1 at x=0, Sp2 at x=1, Sp3 at x=2 (2D):
+    //    - Interface (1,2): L bonds, 2*L sites (all of Sp1 + all of Sp2)
+    //    - Interface (2,3): L bonds, 2*L sites (all of Sp2 + all of Sp3)
+    //    - Interface (1,3): 0 bonds, 0 sites (separated by Sp2)
+    //    - Note: every Sp2 site touches BOTH Sp1 and Sp3, so:
+    //      * spanning_interspecies_sites_by_species = [L, L, L] -> sum = 3*L = spanning_interspecies_sites
+    //      * spanning_interface_sites_by_pair = {"1-2": 2*L, "1-3": 0, "2-3": 2*L} -> sum = 4*L > 3*L!
+    //      * spanning_interface_bonds_by_pair = {"1-2": L, "1-3": 0, "2-3": L} -> sum = 2*L == spanning_interspecies_bonds!
+    {
+        SlidingSlabGrid grid3(2, L, true);
+        const int v1 = color_to_active_value(3, 0);
+        const int v2 = color_to_active_value(3, 1);
+        const int v3 = color_to_active_value(3, 2);
+        for (int h = bottom; h <= top; ++h) {
+            grid3.set_site(h, grid3.lat_index(0, 0), v1);
+            grid3.set_site(h, grid3.lat_index(1, 0), v2);
+            grid3.set_site(h, grid3.lat_index(2, 0), v3);
+        }
+        auto res3 = compute_slab_stabilized(grid3, 3, bottom, top, 300, 400);
+        assert(res3.num_spanning_clusters == 3);
+        assert(res3.spanning_interspecies_bonds == 2 * L);
+        assert(res3.spanning_interspecies_sites == 3 * L);
+        assert(res3.spanning_interspecies_sites_by_species == (std::vector<long long>{L, L, L}));
+        assert(res3.spanning_interface_sites_by_pair.size() == 3);
+        assert(res3.spanning_interface_sites_by_pair[0].first == "1-2" &&
+               res3.spanning_interface_sites_by_pair[0].second == 2 * L);
+        assert(res3.spanning_interface_sites_by_pair[1].first == "1-3" &&
+               res3.spanning_interface_sites_by_pair[1].second == 0);
+        assert(res3.spanning_interface_sites_by_pair[2].first == "2-3" &&
+               res3.spanning_interface_sites_by_pair[2].second == 2 * L);
+        assert(res3.spanning_interface_bonds_by_pair[0].first == "1-2" &&
+               res3.spanning_interface_bonds_by_pair[0].second == L);
+        assert(res3.spanning_interface_bonds_by_pair[1].first == "1-3" &&
+               res3.spanning_interface_bonds_by_pair[1].second == 0);
+        assert(res3.spanning_interface_bonds_by_pair[2].first == "2-3" &&
+               res3.spanning_interface_bonds_by_pair[2].second == L);
     }
 
     if (argc > 1) {

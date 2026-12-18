@@ -2606,6 +2606,15 @@ struct SlabFractionResult {
     long long largest_spanning_full_boundary = 0;
     int largest_spanning_species = 0;
     long long largest_spanning_interspecies_bonds = 0;
+    std::vector<long long> largest_spanning_sites_by_species;
+    std::vector<long long> largest_spanning_bonds_by_species;
+    std::vector<int> largest_spanning_sp_by_species;
+    std::vector<long long> largest_spanning_hull_by_species;
+    std::vector<long long> largest_spanning_full_boundary_by_species;
+    std::vector<long long> largest_spanning_interspecies_bonds_by_species;
+    std::vector<long long> spanning_interspecies_sites_by_species;
+    std::vector<std::pair<std::string, long long>> spanning_interface_sites_by_pair;
+    std::vector<std::pair<std::string, long long>> spanning_interface_bonds_by_pair;
     std::vector<long long> other_spanning_sites;
     std::vector<long long> other_spanning_bonds;
     std::vector<int> other_spanning_sp;
@@ -2647,8 +2656,29 @@ SlabFractionResult compute_slab_stabilized(
     const int t_stab)
 {
     SlabFractionResult res;
-    res.p_node_by_species.assign(static_cast<std::size_t>(std::max(1, num_colors)), 0.0);
-    res.p_bond_by_species.assign(static_cast<std::size_t>(std::max(1, num_colors)), 0.0);
+    const std::size_t n_sp = static_cast<std::size_t>(std::max(1, num_colors));
+    res.p_node_by_species.assign(n_sp, 0.0);
+    res.p_bond_by_species.assign(n_sp, 0.0);
+    res.largest_spanning_sites_by_species.assign(n_sp, 0LL);
+    res.largest_spanning_bonds_by_species.assign(n_sp, 0LL);
+    res.largest_spanning_sp_by_species.assign(n_sp, -1);
+    res.largest_spanning_hull_by_species.assign(n_sp, 0LL);
+    res.largest_spanning_full_boundary_by_species.assign(n_sp, 0LL);
+    res.largest_spanning_interspecies_bonds_by_species.assign(n_sp, 0LL);
+    res.spanning_interspecies_sites_by_species.assign(n_sp, 0LL);
+    if (num_colors > 1) {
+        const std::size_t n_pairs =
+            static_cast<std::size_t>(num_colors) * static_cast<std::size_t>(num_colors - 1) / 2u;
+        res.spanning_interface_sites_by_pair.reserve(n_pairs);
+        res.spanning_interface_bonds_by_pair.reserve(n_pairs);
+        for (int i = 0; i < num_colors; ++i) {
+            for (int j = i + 1; j < num_colors; ++j) {
+                const std::string key = std::to_string(i + 1) + "-" + std::to_string(j + 1);
+                res.spanning_interface_sites_by_pair.emplace_back(key, 0LL);
+                res.spanning_interface_bonds_by_pair.emplace_back(key, 0LL);
+            }
+        }
+    }
     if (top < bottom || grid.L <= 0) {
         return res;
     }
@@ -3014,6 +3044,23 @@ SlabFractionResult compute_slab_stabilized(
                       return a.seed_local < b.seed_local;
                   });
 
+        // For multi-species (num_colors > 1), keep strictly the single largest
+        // spanning (percolating) cluster per species (at most 1 per species).
+        if (num_colors > 1 && spanning_candidates.size() > 1u) {
+            std::vector<char> seen_species(static_cast<std::size_t>(num_colors), 0);
+            std::vector<SpanningCandidate> best_per_species;
+            best_per_species.reserve(static_cast<std::size_t>(num_colors));
+            for (auto& cand : spanning_candidates) {
+                const int sp_idx = cand.species - 1;
+                if (sp_idx < 0 || sp_idx >= num_colors) continue;
+                if (seen_species[static_cast<std::size_t>(sp_idx)]) continue;
+                seen_species[static_cast<std::size_t>(sp_idx)] = 1;
+                best_per_species.push_back(std::move(cand));
+                if (static_cast<int>(best_per_species.size()) == num_colors) break;
+            }
+            spanning_candidates.swap(best_per_species);
+        }
+
         res.fractal_counts.sample_index = sample_index;
         res.fractal_counts.anchor_z = bottom;
         res.fractal_counts.slab_top_z = top;
@@ -3323,6 +3370,18 @@ SlabFractionResult compute_slab_stabilized(
 
             res.fractal_counts.spanning_clusters.push_back(std::move(fc));
 
+            const int sp_idx = cand.species - 1;
+            if (sp_idx >= 0 && sp_idx < num_colors &&
+                res.largest_spanning_sites_by_species[static_cast<std::size_t>(sp_idx)] == 0LL) {
+                const std::size_t si = static_cast<std::size_t>(sp_idx);
+                res.largest_spanning_sites_by_species[si] = cand.num_sites;
+                res.largest_spanning_bonds_by_species[si] = cand.num_bonds;
+                res.largest_spanning_sp_by_species[si] = sp_edges;
+                res.largest_spanning_hull_by_species[si] = cluster_hull;
+                res.largest_spanning_full_boundary_by_species[si] = cluster_full_boundary;
+                res.largest_spanning_interspecies_bonds_by_species[si] = cluster_interspecies_boundary;
+            }
+
             if (ci == 0) {
                 res.largest_spanning_sites = cand.num_sites;
                 res.largest_spanning_bonds = cand.num_bonds;
@@ -3382,6 +3441,9 @@ SlabFractionResult compute_slab_stabilized(
 
                 long long span_inter_bonds = 0;
                 long long span_inter_sites = 0;
+                const std::size_t nc_sz = static_cast<std::size_t>(num_colors);
+                std::vector<long long> pair_bonds(nc_sz * nc_sz, 0LL);
+                std::vector<long long> pair_sites(nc_sz * nc_sz, 0LL);
                 const std::uint64_t* __restrict__ wa = bits_a.words.data();
                 for (int hl = 0; hl < h_count; ++hl) {
                     const std::size_t lbase = static_cast<std::size_t>(hl) * wpl;
@@ -3402,47 +3464,70 @@ SlabFractionResult compute_slab_stabilized(
                                 const int x = x_base + bit;
                                 const std::size_t lat = row_off + static_cast<std::size_t>(x);
                                 const std::uint8_t code_u = state_code_at(hl, lat);
-                                bool touches_other_span = false;
+                                const int c_u = code_to_color(code_u);
+                                int touched_others[6];
+                                int n_touched = 0;
+
+                                auto record_other = [&](const std::uint8_t code_v, const bool count_bond) {
+                                    const int c_v = code_to_color(code_v);
+                                    if (c_v < 0 || c_v >= num_colors || c_v == c_u) return;
+                                    if (count_bond && c_u >= 0 && c_u < num_colors) {
+                                        ++span_inter_bonds;
+                                        const int lo = (c_u < c_v) ? c_u : c_v;
+                                        const int hi = (c_u < c_v) ? c_v : c_u;
+                                        ++pair_bonds[static_cast<std::size_t>(lo) * nc_sz + static_cast<std::size_t>(hi)];
+                                    }
+                                    for (int k = 0; k < n_touched; ++k) {
+                                        if (touched_others[k] == c_v) return;
+                                    }
+                                    touched_others[n_touched++] = c_v;
+                                };
 
                                 if (L > 1) {
                                     const int xp = (x + 1 == L) ? 0 : (x + 1);
-                                    if (bits_a.test_xyz(hl, yl, xp) &&
-                                        state_code_at(hl, row_off + static_cast<std::size_t>(xp)) != code_u) {
-                                        ++span_inter_bonds;
-                                        touches_other_span = true;
+                                    if (bits_a.test_xyz(hl, yl, xp)) {
+                                        const std::uint8_t cv = state_code_at(hl, row_off + static_cast<std::size_t>(xp));
+                                        if (cv != code_u) record_other(cv, true);
                                     }
                                     const int xm = (x == 0) ? (L - 1) : (x - 1);
-                                    if (bits_a.test_xyz(hl, yl, xm) &&
-                                        state_code_at(hl, row_off + static_cast<std::size_t>(xm)) != code_u) {
-                                        touches_other_span = true;
+                                    if (bits_a.test_xyz(hl, yl, xm)) {
+                                        const std::uint8_t cv = state_code_at(hl, row_off + static_cast<std::size_t>(xm));
+                                        if (cv != code_u) record_other(cv, false);
                                     }
                                     if (is_3d) {
-                                        if (bits_a.test_xyz(hl, yp_idx, x) &&
-                                            state_code_at(hl, yp_row + static_cast<std::size_t>(x)) != code_u) {
-                                            ++span_inter_bonds;
-                                            touches_other_span = true;
+                                        if (bits_a.test_xyz(hl, yp_idx, x)) {
+                                            const std::uint8_t cv = state_code_at(hl, yp_row + static_cast<std::size_t>(x));
+                                            if (cv != code_u) record_other(cv, true);
                                         }
-                                        if (bits_a.test_xyz(hl, ym_idx, x) &&
-                                            state_code_at(hl, ym_row + static_cast<std::size_t>(x)) != code_u) {
-                                            touches_other_span = true;
+                                        if (bits_a.test_xyz(hl, ym_idx, x)) {
+                                            const std::uint8_t cv = state_code_at(hl, ym_row + static_cast<std::size_t>(x));
+                                            if (cv != code_u) record_other(cv, false);
                                         }
                                     }
                                 }
                                 if (hl + 1 < h_count) {
-                                    if (bits_a.test_xyz(hl + 1, yl, x) &&
-                                        state_code_at(hl + 1, lat) != code_u) {
-                                        ++span_inter_bonds;
-                                        touches_other_span = true;
+                                    if (bits_a.test_xyz(hl + 1, yl, x)) {
+                                        const std::uint8_t cv = state_code_at(hl + 1, lat);
+                                        if (cv != code_u) record_other(cv, true);
                                     }
                                 }
                                 if (hl > 0) {
-                                    if (bits_a.test_xyz(hl - 1, yl, x) &&
-                                        state_code_at(hl - 1, lat) != code_u) {
-                                        touches_other_span = true;
+                                    if (bits_a.test_xyz(hl - 1, yl, x)) {
+                                        const std::uint8_t cv = state_code_at(hl - 1, lat);
+                                        if (cv != code_u) record_other(cv, false);
                                     }
                                 }
-                                if (touches_other_span) {
+                                if (n_touched > 0) {
                                     ++span_inter_sites;
+                                    if (c_u >= 0 && c_u < num_colors) {
+                                        ++res.spanning_interspecies_sites_by_species[static_cast<std::size_t>(c_u)];
+                                        for (int k = 0; k < n_touched; ++k) {
+                                            const int c_v = touched_others[k];
+                                            const int lo = (c_u < c_v) ? c_u : c_v;
+                                            const int hi = (c_u < c_v) ? c_v : c_u;
+                                            ++pair_sites[static_cast<std::size_t>(lo) * nc_sz + static_cast<std::size_t>(hi)];
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3452,6 +3537,14 @@ SlabFractionResult compute_slab_stabilized(
                 res.spanning_interspecies_sites = span_inter_sites;
                 res.fractal_counts.spanning_interspecies_bonds = span_inter_bonds;
                 res.fractal_counts.spanning_interspecies_sites = span_inter_sites;
+                std::size_t pair_idx = 0u;
+                for (int i = 0; i < num_colors; ++i) {
+                    for (int j = i + 1; j < num_colors; ++j, ++pair_idx) {
+                        const std::size_t flat = static_cast<std::size_t>(i) * nc_sz + static_cast<std::size_t>(j);
+                        res.spanning_interface_sites_by_pair[pair_idx].second = pair_sites[flat];
+                        res.spanning_interface_bonds_by_pair[pair_idx].second = pair_bonds[flat];
+                    }
+                }
             }
         }
     };
@@ -4458,6 +4551,20 @@ RawFractionsSeries network::create_raw_fractions(
                 out.largest_spanning_species.push_back(stab.largest_spanning_species);
                 out.largest_spanning_interspecies_bonds.push_back(
                     stab.largest_spanning_interspecies_bonds);
+                out.S_stab_by_species.push_back(stab.largest_spanning_sites_by_species);
+                out.E_stab_by_species.push_back(stab.largest_spanning_bonds_by_species);
+                out.SP_stab_by_species.push_back(stab.largest_spanning_sp_by_species);
+                out.hull_length_by_species.push_back(stab.largest_spanning_hull_by_species);
+                out.full_boundary_length_by_species.push_back(
+                    stab.largest_spanning_full_boundary_by_species);
+                out.interspecies_bonds_by_species.push_back(
+                    stab.largest_spanning_interspecies_bonds_by_species);
+                out.spanning_interspecies_sites_by_species.push_back(
+                    stab.spanning_interspecies_sites_by_species);
+                out.spanning_interface_sites_by_pair.push_back(
+                    stab.spanning_interface_sites_by_pair);
+                out.spanning_interface_bonds_by_pair.push_back(
+                    stab.spanning_interface_bonds_by_pair);
                 out.other_spanning_sites.push_back(stab.other_spanning_sites);
                 out.other_spanning_bonds.push_back(stab.other_spanning_bonds);
                 out.other_spanning_sp.push_back(stab.other_spanning_sp);
